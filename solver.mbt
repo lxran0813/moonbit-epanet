@@ -1,0 +1,955 @@
+///|
+/// Internal compiled link descriptor used by the GGA solver in CFS/ft units.
+priv struct InternalLink {
+  id : String
+  kind : LinkKind
+  u : Int32 // node1 index
+  v : Int32 // node2 index
+  length_ft : Double
+  diam_ft : Double
+  roughness : Double
+  minor_loss : Double
+  has_check_valve : Bool
+  pump_curve : FittedPumpCurve?
+  pump_speed : Double
+  pump_efficiency : Double
+  valve_type : ValveType?
+  valve_setting_internal : Double // ft head for PRV/PSV/PBV, CFS for FCV, K for TCV
+}
+
+///|
+/// Internal compiled node descriptor used by the GGA solver in CFS/ft units.
+priv struct InternalNode {
+  id : String
+  kind : NodeKind
+  elev_ft : Double
+  demand_cfs : Double
+  emitter_internal : Double
+  fixed_head_ft : Double
+}
+
+///|
+/// Runtime override state for a single hydraulic solve (used by EPS, controls, and scenarios).
+pub(all) struct SolveOverrides {
+  time_sec : Int32
+  tank_heads_ft : Map[String, Double]
+  reservoir_head_mult : Map[String, Double]
+  demand_mult_by_node : Map[String, Double]
+  link_status_override : Map[String, LinkStatus]
+  link_setting_override : Map[String, Double]
+  pump_speed_mult : Map[String, Double]
+  extra_demand_user : Map[String, Double]
+}
+
+///|
+pub fn SolveOverrides::none() -> SolveOverrides {
+  {
+    time_sec: 0,
+    tank_heads_ft: Map([]),
+    reservoir_head_mult: Map([]),
+    demand_mult_by_node: Map([]),
+    link_status_override: Map([]),
+    link_setting_override: Map([]),
+    pump_speed_mult: Map([]),
+    extra_demand_user: Map([]),
+  }
+}
+
+///|
+/// Evaluate a named pattern multiplier at elapsed time `time_sec`.
+pub fn Network::pattern_multiplier_at(
+  self : Network,
+  pattern_id : String?,
+  time_sec : Int32,
+) -> Double {
+  let effective_id = match pattern_id {
+    Some(pid) => Some(pid)
+    None => self.options.default_pattern
+  }
+  match effective_id {
+    None => 1.0
+    Some(pid) => {
+      for p in self.patterns {
+        if p.id == pid && p.multipliers.length() > 0 {
+          let step_sec = if self.options.pattern_timestep_sec > 0 {
+            self.options.pattern_timestep_sec
+          } else {
+            3600
+          }
+          let elapsed = time_sec + self.options.pattern_start_sec
+          let raw_idx = if elapsed < 0 { 0 } else { elapsed / step_sec }
+          let idx = raw_idx % p.multipliers.length()
+          return p.multipliers[idx]
+        }
+      }
+      1.0
+    }
+  }
+}
+
+///|
+/// Solve steady-state hydraulics using the Todini-Pilati Global Gradient Algorithm (GGA)
+/// with exact augmented-system Lagrange enforcement for active PRV/PSV control valves.
+pub fn Network::solve_steady_state(
+  self : Network,
+) -> Result[HydraulicSnapshot, EpanetError] {
+  let overrides = SolveOverrides::none()
+  // Apply t=0 pattern multipliers so steady-state respects [PATTERNS] and default pattern
+  for j in self.junctions {
+    let m = self.pattern_multiplier_at(j.pattern_id, 0)
+    overrides.demand_mult_by_node[j.id] = m
+  }
+  for r in self.reservoirs {
+    let m = match r.head_pattern_id {
+      Some(pid) => self.pattern_multiplier_at(Some(pid), 0)
+      None => 1.0
+    }
+    overrides.reservoir_head_mult[r.id] = m
+  }
+  for p in self.pumps {
+    let m = match p.speed_pattern_id {
+      Some(pid) => self.pattern_multiplier_at(Some(pid), 0)
+      None => 1.0
+    }
+    overrides.pump_speed_mult[p.id] = m
+  }
+  self.solve_with_overrides(overrides)
+}
+
+///|
+/// Internal steady-state GGA solver supporting tank heads, pattern multipliers, and controls.
+pub fn Network::solve_with_overrides(
+  self : Network,
+  ov : SolveOverrides,
+) -> Result[HydraulicSnapshot, EpanetError] {
+  match self.validate() {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  let opts = self.options
+  let units = opts.units
+  let sp_grav = opts.specific_gravity
+
+  // Index nodes: junctions [0..nj), reservoirs & tanks [nj..n_tot)
+  let nodes : Array[InternalNode] = []
+  let node_index : Map[String, Int32] = Map([])
+  for j in self.junctions {
+    let pat_m = match ov.demand_mult_by_node.get(j.id) {
+      Some(v) => v
+      None => 1.0
+    }
+    let extra_u = match ov.extra_demand_user.get(j.id) {
+      Some(v) => v
+      None => 0.0
+    }
+    let d_user = j.base_demand * opts.demand_multiplier * pat_m + extra_u
+    let idx = nodes.length()
+    node_index[j.id] = idx
+    nodes.push({
+      id: j.id,
+      kind: JunctionNode,
+      elev_ft: length_to_ft(j.elevation, units),
+      demand_cfs: flow_to_cfs(d_user, units),
+      emitter_internal: emitter_coeff_to_internal(
+        j.emitter_coeff,
+        units,
+        sp_grav,
+        opts.emitter_exponent,
+      ),
+      fixed_head_ft: 0.0,
+    })
+  }
+  let nj = nodes.length()
+
+  for r in self.reservoirs {
+    let hm = match ov.reservoir_head_mult.get(r.id) {
+      Some(v) => v
+      None => 1.0
+    }
+    let h_ft = length_to_ft(r.head * hm, units)
+    let idx = nodes.length()
+    node_index[r.id] = idx
+    nodes.push({
+      id: r.id,
+      kind: ReservoirNode,
+      elev_ft: h_ft,
+      demand_cfs: 0.0,
+      emitter_internal: 0.0,
+      fixed_head_ft: h_ft,
+    })
+  }
+  for t in self.tanks {
+    let h_ft = match ov.tank_heads_ft.get(t.id) {
+      Some(v) => v
+      None => length_to_ft(t.elevation + t.init_level, units)
+    }
+    let idx = nodes.length()
+    node_index[t.id] = idx
+    nodes.push({
+      id: t.id,
+      kind: TankNode,
+      elev_ft: length_to_ft(t.elevation, units),
+      demand_cfs: 0.0,
+      emitter_internal: 0.0,
+      fixed_head_ft: h_ft,
+    })
+  }
+  let n_tot = nodes.length()
+
+  // Compile links into internal representation
+  let links : Array[InternalLink] = []
+  let statuses : Array[LinkStatus] = []
+  let fixed_closed : Array[Bool] = []
+  let fixed_open : Array[Bool] = []
+
+  for p in self.pipes {
+    let u = node_index[p.node1]
+    let v = node_index[p.node2]
+    let st = match ov.link_status_override.get(p.id) {
+      Some(s) => s
+      None => p.initial_status
+    }
+    links.push({
+      id: p.id,
+      kind: PipeLink,
+      u,
+      v,
+      length_ft: length_to_ft(p.length, units),
+      diam_ft: diameter_to_ft(p.diameter, units),
+      roughness: p.roughness,
+      minor_loss: p.minor_loss,
+      has_check_valve: p.has_check_valve,
+      pump_curve: None,
+      pump_speed: 1.0,
+      pump_efficiency: 0.75,
+      valve_type: None,
+      valve_setting_internal: 0.0,
+    })
+    statuses.push(st)
+    fixed_closed.push(st == Closed)
+    fixed_open.push(false)
+  }
+
+  for p in self.pumps {
+    let u = node_index[p.node1]
+    let v = node_index[p.node2]
+    let fitted = match fit_pump_curve(p.spec, self.curves, units) {
+      Ok(fc) => fc
+      Err(e) => return Err(e)
+    }
+    let st = match ov.link_status_override.get(p.id) {
+      Some(s) => s
+      None => p.initial_status
+    }
+    let spd_override = match ov.link_setting_override.get(p.id) {
+      Some(s) => s
+      None => p.speed
+    }
+    let spd_m = match ov.pump_speed_mult.get(p.id) {
+      Some(m) => m
+      None => 1.0
+    }
+    let eff_speed = spd_override * spd_m
+    let eff_status = if eff_speed <= 0.0 { Closed } else { st }
+    links.push({
+      id: p.id,
+      kind: PumpLink,
+      u,
+      v,
+      length_ft: 0.0,
+      diam_ft: 1.0,
+      roughness: 0.0,
+      minor_loss: 0.0,
+      has_check_valve: true,
+      pump_curve: Some(fitted),
+      pump_speed: eff_speed,
+      pump_efficiency: p.efficiency,
+      valve_type: None,
+      valve_setting_internal: 0.0,
+    })
+    statuses.push(eff_status)
+    fixed_closed.push(eff_status == Closed)
+    fixed_open.push(false)
+  }
+
+  for vl in self.valves {
+    let u = node_index[vl.node1]
+    let v = node_index[vl.node2]
+    let st = match ov.link_status_override.get(vl.id) {
+      Some(s) => s
+      None => vl.initial_status
+    }
+    let raw_set = match ov.link_setting_override.get(vl.id) {
+      Some(s) => s
+      None => vl.setting
+    }
+    let set_internal = match vl.valve_type {
+      PRV => nodes[v].elev_ft + pressure_to_head_ft(raw_set, units, sp_grav)
+      PSV => nodes[u].elev_ft + pressure_to_head_ft(raw_set, units, sp_grav)
+      PBV => pressure_to_head_ft(raw_set, units, sp_grav)
+      FCV => flow_to_cfs(raw_set, units)
+      TCV => raw_set
+    }
+    let init_st = match vl.valve_type {
+      TCV | PBV | FCV => if st == Closed { Closed } else { Open }
+      PRV | PSV => st
+    }
+    links.push({
+      id: vl.id,
+      kind: ValveLink,
+      u,
+      v,
+      length_ft: 0.0,
+      diam_ft: diameter_to_ft(vl.diameter, units),
+      roughness: 0.0,
+      minor_loss: vl.minor_loss,
+      has_check_valve: vl.valve_type == PRV || vl.valve_type == PSV,
+      pump_curve: None,
+      pump_speed: 1.0,
+      pump_efficiency: 0.75,
+      valve_type: Some(vl.valve_type),
+      valve_setting_internal: set_internal,
+    })
+    statuses.push(init_st)
+    fixed_closed.push(st == Closed)
+    fixed_open.push(
+      st == Open &&
+      (vl.valve_type == PRV || vl.valve_type == PSV || vl.valve_type == FCV),
+    )
+  }
+  let n_links = links.length()
+
+  // Verify dynamic connectivity under current runtime link overrides
+  if nj > 0 {
+    let reachable = Array::make(n_tot, false)
+    let bfs : Array[Int32] = []
+    for i in nj..<n_tot {
+      reachable[i] = true
+      bfs.push(i)
+    }
+    let mut bh = 0
+    while bh < bfs.length() {
+      let cur = bfs[bh]
+      bh += 1
+      for k in 0..<n_links {
+        if statuses[k] == Closed {
+          continue
+        }
+        if links[k].u == cur && !reachable[links[k].v] {
+          reachable[links[k].v] = true
+          bfs.push(links[k].v)
+        } else if links[k].v == cur && !reachable[links[k].u] {
+          reachable[links[k].u] = true
+          bfs.push(links[k].u)
+        }
+      }
+    }
+    let iso : Array[String] = []
+    for i in 0..<nj {
+      if !reachable[i] {
+        iso.push(nodes[i].id)
+      }
+    }
+    if iso.length() > 0 {
+      return Err(DisconnectedNetwork(iso))
+    }
+  }
+
+  // Initialize heads and flows (EPANET 2.2 style: velocity = 1 ft/s initial flow guess)
+  let mut avg_fixed_head = 0.0
+  for i in nj..<n_tot {
+    avg_fixed_head += nodes[i].fixed_head_ft
+  }
+  avg_fixed_head = avg_fixed_head / (n_tot - nj).to_double()
+
+  let heads = Array::make(n_tot, avg_fixed_head)
+  for i in nj..<n_tot {
+    heads[i] = nodes[i].fixed_head_ft
+  }
+
+  let flows = Array::make(n_links, 0.0)
+  for k in 0..<n_links {
+    if statuses[k] == Closed {
+      flows[k] = 0.0
+    } else {
+      match links[k].kind {
+        PipeLink => {
+          let area = 0.25 * @math.PI * links[k].diam_ft * links[k].diam_ft
+          flows[k] = area * 1.0 // 1 ft/s initial guess
+        }
+        PumpLink =>
+          match links[k].pump_curve {
+            Some(PowerLaw(h0, r, n)) => {
+              let q_est = @math.pow((h0 * 0.25 / r).max(1.0e-6), 1.0 / n)
+              flows[k] = q_est * links[k].pump_speed
+            }
+            Some(Piecewise(pts)) => {
+              let mid = pts[pts.length() / 2].0
+              flows[k] = if mid > 0.0 { mid * links[k].pump_speed } else { 1.0 }
+            }
+            _ => flows[k] = 1.0
+          }
+        ValveLink =>
+          match links[k].valve_type {
+            Some(FCV) => flows[k] = links[k].valve_setting_internal.max(1.0e-4)
+            _ => {
+              let area = 0.25 * @math.PI * links[k].diam_ft * links[k].diam_ft
+              flows[k] = area * 1.0
+            }
+          }
+      }
+    }
+  }
+
+  // GGA outer iteration loop
+  let max_trials = if opts.trials < 10 { 10 } else { opts.trials }
+  let mut converged = false
+  let mut iters_done : Int32 = 0
+  let mut rel_flow_change = 1.0
+
+  for iter in 1..<=max_trials {
+    iters_done = iter
+    // Evaluate link headlosses and derivatives
+    let link_hl = Array::make(n_links, 0.0)
+    let link_dh = Array::make(n_links, 1.0)
+    // Collect active PRV/PSV indices that require exact augmented Lagrange multiplier rows
+    let aug_links : Array[Int32] = []
+    let aug_slot = Array::make(n_links, -1)
+
+    for k in 0..<n_links {
+      if statuses[k] == Closed {
+        link_hl[k] = 0.0
+        link_dh[k] = 1.0
+        continue
+      }
+      let lk = links[k]
+      match lk.kind {
+        PipeLink => {
+          let ev = eval_pipe_headloss(
+            flows[k],
+            lk.length_ft,
+            lk.diam_ft,
+            lk.roughness,
+            lk.minor_loss,
+            opts.headloss,
+            units,
+            opts.viscosity,
+          )
+          link_hl[k] = ev.headloss_ft
+          link_dh[k] = ev.derivative_ft_per_cfs
+        }
+        PumpLink =>
+          match lk.pump_curve {
+            Some(pc) => {
+              let ev = eval_pump_headloss(flows[k], pc, lk.pump_speed, sp_grav)
+              link_hl[k] = ev.headloss_ft
+              link_dh[k] = ev.derivative_ft_per_cfs
+            }
+            None => ()
+          }
+        ValveLink =>
+          match lk.valve_type {
+            Some(PRV) | Some(PSV) =>
+              if statuses[k] == Active {
+                aug_slot[k] = aug_links.length()
+                aug_links.push(k)
+              } else {
+                let ev = eval_minor_loss_valve(
+                  flows[k],
+                  lk.diam_ft,
+                  lk.minor_loss,
+                )
+                link_hl[k] = ev.headloss_ft
+                link_dh[k] = ev.derivative_ft_per_cfs
+              }
+            Some(FCV) =>
+              if statuses[k] != Active {
+                let ev = eval_minor_loss_valve(
+                  flows[k],
+                  lk.diam_ft,
+                  lk.minor_loss,
+                )
+                link_hl[k] = ev.headloss_ft
+                link_dh[k] = ev.derivative_ft_per_cfs
+              }
+            Some(PBV) => {
+              let ev = eval_minor_loss_valve(
+                flows[k],
+                lk.diam_ft,
+                lk.minor_loss,
+              )
+              link_hl[k] = lk.valve_setting_internal + ev.headloss_ft
+              link_dh[k] = ev.derivative_ft_per_cfs
+            }
+            Some(TCV) => {
+              let ev = eval_minor_loss_valve(
+                flows[k],
+                lk.diam_ft,
+                lk.valve_setting_internal + lk.minor_loss,
+              )
+              link_hl[k] = ev.headloss_ft
+              link_dh[k] = ev.derivative_ft_per_cfs
+            }
+            None => ()
+          }
+      }
+    }
+
+    let n_aug = aug_links.length()
+    let dim = nj + n_aug
+    let mat = Array::make(dim * dim, 0.0)
+    let rhs = Array::make(dim, 0.0)
+
+    // Assemble nodal demand & pressure-dependent emitters
+    for i in 0..<nj {
+      rhs[i] -= nodes[i].demand_cfs
+      let ce = nodes[i].emitter_internal
+      if ce > 0.0 {
+        let p_head = heads[i] - nodes[i].elev_ft
+        if p_head > 0.0 {
+          let gamma = opts.emitter_exponent
+          let qe = ce * @math.pow(p_head, gamma)
+          let ge = gamma * ce * @math.pow(p_head, gamma - 1.0)
+          mat[i * dim + i] += ge
+          rhs[i] += ge * heads[i] - qe
+        }
+      }
+    }
+
+    // Assemble normal open links, active FCVs, and augmented active PRV/PSV rows
+    for k in 0..<n_links {
+      if statuses[k] == Closed {
+        continue
+      }
+      let lk = links[k]
+      let u = lk.u
+      let v = lk.v
+
+      if lk.kind == ValveLink &&
+        lk.valve_type == Some(FCV) &&
+        statuses[k] == Active {
+        let qset = lk.valve_setting_internal
+        if u < nj {
+          rhs[u] -= qset
+        }
+        if v < nj {
+          rhs[v] += qset
+        }
+        continue
+      }
+
+      if aug_slot[k] >= 0 {
+        let r_idx = nj + aug_slot[k]
+        // Upstream u loses Q_k (+1 * Q_k in outflow-inflow=0); downstream v gains Q_k (-1 * Q_k)
+        if u < nj {
+          mat[u * dim + r_idx] += 1.0
+        }
+        if v < nj {
+          mat[v * dim + r_idx] -= 1.0
+        }
+        // Pressure target equation on controlled node
+        let ctrl_node = match lk.valve_type {
+          Some(PRV) => v
+          _ => u // PSV
+        }
+        if ctrl_node < nj {
+          mat[r_idx * dim + ctrl_node] = 1.0
+          rhs[r_idx] = lk.valve_setting_internal
+        } else {
+          // Controlled node is fixed-head: valve flow must be zero or unconstrained -> small diagonal
+          mat[r_idx * dim + r_idx] = 1.0
+          rhs[r_idx] = 0.0
+        }
+        continue
+      }
+
+      // Standard GGA link contribution
+      let p_k = 1.0 / link_dh[k]
+      let y_k = link_hl[k] / link_dh[k]
+      let q_minus_y = flows[k] - y_k
+
+      if u < nj {
+        mat[u * dim + u] += p_k
+        if v < nj {
+          mat[u * dim + v] -= p_k
+        } else {
+          rhs[u] += p_k * nodes[v].fixed_head_ft
+        }
+        rhs[u] -= q_minus_y
+      }
+      if v < nj {
+        mat[v * dim + v] += p_k
+        if u < nj {
+          mat[v * dim + u] -= p_k
+        } else {
+          rhs[v] += p_k * nodes[u].fixed_head_ft
+        }
+        rhs[v] += q_minus_y
+      }
+    }
+
+    // Solve for new nodal heads & active PRV/PSV flows
+    let sol = if dim > 0 {
+      match solve_linear_system(dim, mat, rhs, iter) {
+        Ok(x) => x
+        Err(e) => return Err(e)
+      }
+    } else {
+      []
+    }
+
+    // Update heads (fixed-head nodes remain unchanged)
+    let new_heads = Array::make(n_tot, 0.0)
+    for i in 0..<nj {
+      new_heads[i] = sol[i]
+    }
+    for i in nj..<n_tot {
+      new_heads[i] = nodes[i].fixed_head_ft
+    }
+
+    // Compute new link flows
+    let new_flows = Array::make(n_links, 0.0)
+    for k in 0..<n_links {
+      if statuses[k] == Closed {
+        new_flows[k] = 0.0
+        continue
+      }
+      let lk = links[k]
+      if lk.kind == ValveLink &&
+        lk.valve_type == Some(FCV) &&
+        statuses[k] == Active {
+        new_flows[k] = lk.valve_setting_internal
+      } else if aug_slot[k] >= 0 {
+        new_flows[k] = sol[nj + aug_slot[k]]
+      } else {
+        let p_k = 1.0 / link_dh[k]
+        let y_k = link_hl[k] / link_dh[k]
+        let dh_new = new_heads[lk.u] - new_heads[lk.v]
+        new_flows[k] = flows[k] - y_k + p_k * dh_new
+      }
+    }
+
+    // Check status transitions for check valves, pumps, and PRV/PSV/FCV valves
+    let mut status_changed = false
+    for k in 0..<n_links {
+      if fixed_closed[k] || fixed_open[k] {
+        continue
+      }
+      let lk = links[k]
+      let hu = new_heads[lk.u]
+      let hv = new_heads[lk.v]
+      let qn = new_flows[k]
+      match lk.kind {
+        PipeLink =>
+          if lk.has_check_valve {
+            if statuses[k] == Open &&
+              (qn < -1.0e-7 || (qn.abs() < 1.0e-7 && hu < hv - 1.0e-6)) {
+              statuses[k] = Closed
+              new_flows[k] = 0.0
+              status_changed = true
+            } else if statuses[k] == Closed && hu > hv + 1.0e-5 {
+              statuses[k] = Open
+              status_changed = true
+            }
+          }
+        PumpLink =>
+          match lk.pump_curve {
+            Some(pc) => {
+              let h_shut = pump_shutoff_head_ft(pc, lk.pump_speed)
+              if statuses[k] == Open &&
+                (qn < -1.0e-7 || hv - hu > h_shut + 1.0e-4) {
+                statuses[k] = Closed
+                new_flows[k] = 0.0
+                status_changed = true
+              } else if statuses[k] == Closed && hv - hu < h_shut - 1.0e-4 {
+                statuses[k] = Open
+                new_flows[k] = 1.0e-2
+                status_changed = true
+              }
+            }
+            None => ()
+          }
+        ValveLink =>
+          match lk.valve_type {
+            Some(PRV) => {
+              let hset = lk.valve_setting_internal
+              let h_min = eval_minor_loss_valve(
+                  qn.max(0.0),
+                  lk.diam_ft,
+                  lk.minor_loss,
+                ).headloss_ft
+              if statuses[k] == Active {
+                if qn < -1.0e-7 {
+                  statuses[k] = Closed
+                  new_flows[k] = 0.0
+                  status_changed = true
+                } else if hu < hset + h_min - 1.0e-6 {
+                  statuses[k] = Open
+                  status_changed = true
+                }
+              } else if statuses[k] == Open {
+                if qn < -1.0e-7 {
+                  statuses[k] = Closed
+                  new_flows[k] = 0.0
+                  status_changed = true
+                } else if hv > hset + 1.0e-5 {
+                  statuses[k] = Active
+                  status_changed = true
+                }
+              } else if statuses[k] == Closed {
+                if hu > hv + 1.0e-5 && hv < hset - 1.0e-5 {
+                  statuses[k] = if hu >= hset { Active } else { Open }
+                  status_changed = true
+                }
+              }
+            }
+            Some(PSV) => {
+              let hset = lk.valve_setting_internal
+              let h_min = eval_minor_loss_valve(
+                  qn.max(0.0),
+                  lk.diam_ft,
+                  lk.minor_loss,
+                ).headloss_ft
+              if statuses[k] == Active {
+                if qn < -1.0e-7 {
+                  statuses[k] = Closed
+                  new_flows[k] = 0.0
+                  status_changed = true
+                } else if hv > hset - h_min + 1.0e-6 {
+                  statuses[k] = Open
+                  status_changed = true
+                }
+              } else if statuses[k] == Open {
+                if qn < -1.0e-7 {
+                  statuses[k] = Closed
+                  new_flows[k] = 0.0
+                  status_changed = true
+                } else if hu < hset - 1.0e-5 {
+                  statuses[k] = Active
+                  status_changed = true
+                }
+              } else if statuses[k] == Closed {
+                if hu > hset + 1.0e-5 && hu > hv + 1.0e-5 {
+                  statuses[k] = Active
+                  status_changed = true
+                }
+              }
+            }
+            Some(FCV) => {
+              let qset = lk.valve_setting_internal
+              let h_min = eval_minor_loss_valve(qset, lk.diam_ft, lk.minor_loss).headloss_ft
+              if statuses[k] == Active {
+                if hu - hv < h_min - 1.0e-5 {
+                  statuses[k] = Open
+                  status_changed = true
+                }
+              } else if statuses[k] == Open {
+                if qn > qset + 1.0e-7 {
+                  statuses[k] = Active
+                  new_flows[k] = qset
+                  status_changed = true
+                }
+              }
+            }
+            _ => ()
+          }
+      }
+    }
+
+    // Compute convergence metric: sum(|dQ|) / sum(|Q|) and max head change
+    let mut sum_dq = 0.0
+    let mut sum_q = 0.0
+    let mut max_dh_iter = 0.0
+    for k in 0..<n_links {
+      sum_dq += (new_flows[k] - flows[k]).abs()
+      sum_q += new_flows[k].abs()
+    }
+    for i in 0..<nj {
+      let dh_i = (new_heads[i] - heads[i]).abs()
+      if dh_i > max_dh_iter {
+        max_dh_iter = dh_i
+      }
+    }
+    rel_flow_change = if sum_q > 1.0e-12 { sum_dq / sum_q } else { sum_dq }
+
+    // Mild damping if late iterations oscillate due to steep curves
+    let damp = if iter > 35 && rel_flow_change > opts.accuracy * 10.0 {
+      0.6
+    } else {
+      1.0
+    }
+    for i in 0..<n_tot {
+      heads[i] = heads[i] + damp * (new_heads[i] - heads[i])
+    }
+    for k in 0..<n_links {
+      if statuses[k] == Closed {
+        flows[k] = 0.0
+      } else {
+        flows[k] = flows[k] + damp * (new_flows[k] - flows[k])
+      }
+    }
+
+    if !status_changed &&
+      rel_flow_change <= opts.accuracy &&
+      max_dh_iter <= 1.0e-5 {
+      // Also confirm link headloss residual is small before declaring convergence
+      let mut max_hl_err = 0.0
+      for k in 0..<n_links {
+        if statuses[k] == Closed || aug_slot[k] >= 0 {
+          continue
+        }
+        let lk = links[k]
+        if lk.kind == ValveLink &&
+          lk.valve_type == Some(FCV) &&
+          statuses[k] == Active {
+          continue
+        }
+        let hl_actual = heads[lk.u] - heads[lk.v]
+        let hl_model = match lk.kind {
+          PipeLink =>
+            eval_pipe_headloss(
+              flows[k],
+              lk.length_ft,
+              lk.diam_ft,
+              lk.roughness,
+              lk.minor_loss,
+              opts.headloss,
+              units,
+              opts.viscosity,
+            ).headloss_ft
+          PumpLink =>
+            match lk.pump_curve {
+              Some(pc) =>
+                eval_pump_headloss(flows[k], pc, lk.pump_speed, sp_grav).headloss_ft
+              None => 0.0
+            }
+          ValveLink =>
+            match lk.valve_type {
+              Some(PBV) =>
+                lk.valve_setting_internal +
+                eval_minor_loss_valve(flows[k], lk.diam_ft, lk.minor_loss).headloss_ft
+              Some(TCV) =>
+                eval_minor_loss_valve(
+                  flows[k],
+                  lk.diam_ft,
+                  lk.valve_setting_internal + lk.minor_loss,
+                ).headloss_ft
+              _ =>
+                eval_minor_loss_valve(flows[k], lk.diam_ft, lk.minor_loss).headloss_ft
+            }
+        }
+        let err = (hl_actual - hl_model).abs()
+        if err > max_hl_err {
+          max_hl_err = err
+        }
+      }
+      if max_hl_err <= 1.0e-4 {
+        converged = true
+        break
+      }
+    }
+  }
+
+  if !converged {
+    return Err(ConvergenceFailure(iters_done, rel_flow_change))
+  }
+
+  // Build user-unit NodeResults and LinkResults
+  let node_results : Array[NodeResult] = []
+  for i in 0..<n_tot {
+    let nd = nodes[i]
+    let p_head_ft = heads[i] - nd.elev_ft
+    let emitter_cfs = if nd.kind == JunctionNode &&
+      nd.emitter_internal > 0.0 &&
+      p_head_ft > 0.0 {
+      nd.emitter_internal * @math.pow(p_head_ft, opts.emitter_exponent)
+    } else {
+      0.0
+    }
+    let eff_demand_cfs = if nd.kind == JunctionNode {
+      nd.demand_cfs
+    } else {
+      // For reservoirs and tanks, net demand = inflow - outflow (negative means net supply into system)
+      let mut net_in = 0.0
+      for k in 0..<n_links {
+        if links[k].v == i {
+          net_in += flows[k]
+        }
+        if links[k].u == i {
+          net_in -= flows[k]
+        }
+      }
+      net_in
+    }
+    node_results.push({
+      id: nd.id,
+      kind: nd.kind,
+      elevation: ft_to_length(nd.elev_ft, units),
+      demand: cfs_to_flow(eff_demand_cfs, units),
+      emitter_flow: cfs_to_flow(emitter_cfs, units),
+      head: ft_to_length(heads[i], units),
+      pressure: head_ft_to_pressure(p_head_ft, units, sp_grav),
+    })
+  }
+
+  let link_results : Array[LinkResult] = []
+  for k in 0..<n_links {
+    let lk = links[k]
+    let q_cfs = flows[k]
+    let area = 0.25 * @math.PI * lk.diam_ft * lk.diam_ft
+    let vel_fts = if lk.kind == PumpLink { 0.0 } else { q_cfs.abs() / area }
+    let hl_ft = heads[lk.u] - heads[lk.v]
+    let f_factor = if lk.kind == PipeLink && statuses[k] != Closed {
+      eval_pipe_headloss(
+        q_cfs,
+        lk.length_ft,
+        lk.diam_ft,
+        lk.roughness,
+        lk.minor_loss,
+        opts.headloss,
+        units,
+        opts.viscosity,
+      ).friction_factor
+    } else {
+      0.0
+    }
+    let unit_hl = if lk.kind == PipeLink && lk.length_ft > 0.0 {
+      hl_ft.abs() / lk.length_ft * 1000.0
+    } else {
+      0.0
+    }
+    let pw_kw = if lk.kind == PumpLink && statuses[k] != Closed {
+      hydraulic_power_kw(q_cfs, -hl_ft, sp_grav, lk.pump_efficiency)
+    } else {
+      0.0
+    }
+    link_results.push({
+      id: lk.id,
+      kind: lk.kind,
+      node1: nodes[lk.u].id,
+      node2: nodes[lk.v].id,
+      flow: cfs_to_flow(q_cfs, units),
+      velocity: ft_to_length(vel_fts, units),
+      unit_headloss: unit_hl,
+      headloss: ft_to_length(hl_ft, units),
+      friction_factor: f_factor,
+      status: statuses[k],
+      power_kw: pw_kw,
+    })
+  }
+
+  // Independent post-solve conservation audit certificate
+  let audit = compute_audit_certificate(self, node_results, link_results, ov)
+
+  Ok({
+    time_sec: ov.time_sec,
+    converged,
+    iterations: iters_done,
+    relative_flow_change: rel_flow_change,
+    units,
+    headloss_formula: opts.headloss,
+    nodes: node_results,
+    links: link_results,
+    audit,
+  })
+}
