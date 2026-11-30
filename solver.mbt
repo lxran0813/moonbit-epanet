@@ -15,6 +15,7 @@ priv struct InternalLink {
   pump_efficiency : Double
   valve_type : ValveType?
   valve_setting_internal : Double // ft head for PRV/PSV/PBV, CFS for FCV, K for TCV
+  gpv_curve : Array[(Double, Double)]?
 }
 
 ///|
@@ -224,6 +225,7 @@ pub fn Network::solve_with_overrides(
       pump_efficiency: 0.75,
       valve_type: None,
       valve_setting_internal: 0.0,
+      gpv_curve: None,
     })
     statuses.push(st)
     fixed_closed.push(st == Closed)
@@ -266,6 +268,7 @@ pub fn Network::solve_with_overrides(
       pump_efficiency: p.efficiency,
       valve_type: None,
       valve_setting_internal: 0.0,
+      gpv_curve: None,
     })
     statuses.push(eff_status)
     fixed_closed.push(eff_status == Closed)
@@ -289,9 +292,19 @@ pub fn Network::solve_with_overrides(
       PBV => pressure_to_head_ft(raw_set, units, sp_grav)
       FCV => flow_to_cfs(raw_set, units)
       TCV => raw_set
+      GPV => 0.0
+    }
+    let gpv_pts : Array[(Double, Double)]? = match
+      (vl.valve_type, vl.curve_id) {
+      (GPV, Some(cid)) =>
+        match fit_gpv_curve(cid, self.curves, units) {
+          Ok(pts) => Some(pts)
+          Err(e) => return Err(e)
+        }
+      _ => None
     }
     let init_st = match vl.valve_type {
-      TCV | PBV | FCV => if st == Closed { Closed } else { Open }
+      TCV | PBV | FCV | GPV => if st == Closed { Closed } else { Open }
       PRV | PSV => st
     }
     links.push({
@@ -309,6 +322,7 @@ pub fn Network::solve_with_overrides(
       pump_efficiency: 0.75,
       valve_type: Some(vl.valve_type),
       valve_setting_internal: set_internal,
+      gpv_curve: gpv_pts,
     })
     statuses.push(init_st)
     fixed_closed.push(st == Closed)
@@ -397,6 +411,25 @@ pub fn Network::solve_with_overrides(
               flows[k] = area * 1.0
             }
           }
+      }
+    }
+  }
+
+  // Precompute Pressure-Driven Analysis (Wagner 1988 / EPANET 2.2) virtual-link state
+  // Mode per junction: 0 = Zero (p <= Pmin), 1 = Partial (Pmin < p < Preq), 2 = Full (p >= Preq)
+  let is_pda = opts.demand_model == PDA
+  let pmin_ft = pressure_to_head_ft(opts.minimum_pressure, units, sp_grav)
+  let preq_ft = pressure_to_head_ft(opts.required_pressure, units, sp_grav)
+  let pda_span_ft = (preq_ft - pmin_ft).max(1.0e-6)
+  let pda_mode : Array[Int32] = Array::make(nj, 2)
+  let pda_q : Array[Double] = Array::make(nj, 0.0)
+  if is_pda {
+    for i in 0..<nj {
+      if nodes[i].demand_cfs > 0.0 {
+        pda_mode[i] = 1
+        pda_q[i] = 0.5 * nodes[i].demand_cfs
+      } else {
+        pda_q[i] = nodes[i].demand_cfs
       }
     }
   }
@@ -490,6 +523,15 @@ pub fn Network::solve_with_overrides(
               link_hl[k] = ev.headloss_ft
               link_dh[k] = ev.derivative_ft_per_cfs
             }
+            Some(GPV) =>
+              match lk.gpv_curve {
+                Some(pts) => {
+                  let ev = eval_gpv_headloss(flows[k], pts)
+                  link_hl[k] = ev.headloss_ft
+                  link_dh[k] = ev.derivative_ft_per_cfs
+                }
+                None => ()
+              }
             None => ()
           }
       }
@@ -500,12 +542,36 @@ pub fn Network::solve_with_overrides(
     let mat = Array::make(dim * dim, 0.0)
     let rhs = Array::make(dim, 0.0)
 
-    // Assemble nodal demand & pressure-dependent emitters
+    // Assemble nodal demand (DDA or virtual-link Wagner PDA) & pressure-dependent emitters
+    let pda_p = Array::make(nj, 0.0)
+    let pda_y = Array::make(nj, 0.0)
     for i in 0..<nj {
-      rhs[i] -= nodes[i].demand_cfs
+      let p_head = heads[i] - nodes[i].elev_ft
+      if is_pda && nodes[i].demand_cfs > 0.0 {
+        if pda_mode[i] == 0 {
+          ()
+        } else if pda_mode[i] == 2 {
+          rhs[i] -= nodes[i].demand_cfs
+        } else {
+          let ev = eval_pda_virtual_link(
+            pda_q[i],
+            nodes[i].demand_cfs,
+            pda_span_ft,
+            opts.pressure_exponent,
+          )
+          let p_i = 1.0 / ev.derivative_ft_per_cfs
+          let y_i = ev.headloss_ft / ev.derivative_ft_per_cfs
+          pda_p[i] = p_i
+          pda_y[i] = y_i
+          let h_min_i = nodes[i].elev_ft + pmin_ft
+          mat[i * dim + i] += p_i
+          rhs[i] += p_i * h_min_i - (pda_q[i] - y_i)
+        }
+      } else {
+        rhs[i] -= nodes[i].demand_cfs
+      }
       let ce = nodes[i].emitter_internal
       if ce > 0.0 {
-        let p_head = heads[i] - nodes[i].elev_ft
         if p_head > 0.0 {
           let gamma = opts.emitter_exponent
           let qe = ce * @math.pow(p_head, gamma)
@@ -629,8 +695,81 @@ pub fn Network::solve_with_overrides(
       }
     }
 
-    // Check status transitions for check valves, pumps, and PRV/PSV/FCV valves
+    // Compute new virtual PDA outflow demands
+    let new_pda_q = Array::make(nj, 0.0)
+    if is_pda {
+      for i in 0..<nj {
+        if nodes[i].demand_cfs > 0.0 {
+          if pda_mode[i] == 0 {
+            new_pda_q[i] = 0.0
+          } else if pda_mode[i] == 2 {
+            new_pda_q[i] = nodes[i].demand_cfs
+          } else {
+            let h_min_i = nodes[i].elev_ft + pmin_ft
+            new_pda_q[i] = pda_q[i] -
+              pda_y[i] +
+              pda_p[i] * (new_heads[i] - h_min_i)
+          }
+        }
+      }
+    }
+
+    // Check status transitions for check valves, pumps, PRV/PSV/FCV valves, and virtual PDA links
     let mut status_changed = false
+    let pda_switched = Array::make(nj, false)
+    if is_pda {
+      for i in 0..<nj {
+        let req = nodes[i].demand_cfs
+        if req <= 0.0 {
+          continue
+        }
+        let p_new = new_heads[i] - nodes[i].elev_ft
+        let qn = new_pda_q[i]
+        if pda_mode[i] == 1 {
+          if qn < -1.0e-9 || (qn.abs() <= 1.0e-9 && p_new < pmin_ft - 1.0e-6) {
+            pda_mode[i] = 0
+            new_pda_q[i] = 0.0
+            pda_switched[i] = true
+            status_changed = true
+          } else if qn > req + 1.0e-9 {
+            pda_mode[i] = 2
+            new_pda_q[i] = req
+            pda_switched[i] = true
+            status_changed = true
+          } else if qn < 0.0 {
+            new_pda_q[i] = 0.0
+          }
+        } else if pda_mode[i] == 0 {
+          if p_new > pmin_ft + 1.0e-5 {
+            pda_mode[i] = 1
+            let (d_est, _) = eval_pda_demand(
+              req,
+              p_new,
+              pmin_ft,
+              preq_ft,
+              opts.pressure_exponent,
+            )
+            new_pda_q[i] = d_est.min(0.5 * req).max(1.0e-5 * req)
+            pda_switched[i] = true
+            status_changed = true
+          }
+        } else if pda_mode[i] == 2 {
+          if p_new < preq_ft - 1.0e-5 {
+            pda_mode[i] = 1
+            let (d_est, _) = eval_pda_demand(
+              req,
+              p_new,
+              pmin_ft,
+              preq_ft,
+              opts.pressure_exponent,
+            )
+            new_pda_q[i] = d_est.min(0.95 * req).max(1.0e-5 * req)
+            pda_switched[i] = true
+            status_changed = true
+          }
+        }
+      }
+    }
     for k in 0..<n_links {
       if fixed_closed[k] || fixed_open[k] {
         continue
@@ -764,6 +903,14 @@ pub fn Network::solve_with_overrides(
       sum_dq += (new_flows[k] - flows[k]).abs()
       sum_q += new_flows[k].abs()
     }
+    if is_pda {
+      for i in 0..<nj {
+        if nodes[i].demand_cfs > 0.0 {
+          sum_dq += (new_pda_q[i] - pda_q[i]).abs()
+          sum_q += new_pda_q[i].abs()
+        }
+      }
+    }
     for i in 0..<nj {
       let dh_i = (new_heads[i] - heads[i]).abs()
       if dh_i > max_dh_iter {
@@ -774,7 +921,7 @@ pub fn Network::solve_with_overrides(
 
     // Mild damping if late iterations oscillate due to steep curves
     let damp = if iter > 35 && rel_flow_change > opts.accuracy * 10.0 {
-      0.6
+      0.55
     } else {
       1.0
     }
@@ -786,6 +933,17 @@ pub fn Network::solve_with_overrides(
         flows[k] = 0.0
       } else {
         flows[k] = flows[k] + damp * (new_flows[k] - flows[k])
+      }
+    }
+    if is_pda {
+      for i in 0..<nj {
+        if nodes[i].demand_cfs > 0.0 {
+          if pda_switched[i] || pda_mode[i] != 1 {
+            pda_q[i] = new_pda_q[i]
+          } else {
+            pda_q[i] = (pda_q[i] + damp * (new_pda_q[i] - pda_q[i])).max(0.0)
+          }
+        }
       }
     }
 
@@ -834,6 +992,11 @@ pub fn Network::solve_with_overrides(
                   lk.diam_ft,
                   lk.valve_setting_internal + lk.minor_loss,
                 ).headloss_ft
+              Some(GPV) =>
+                match lk.gpv_curve {
+                  Some(pts) => eval_gpv_headloss(flows[k], pts).headloss_ft
+                  None => 0.0
+                }
               _ =>
                 eval_minor_loss_valve(flows[k], lk.diam_ft, lk.minor_loss).headloss_ft
             }
@@ -843,7 +1006,39 @@ pub fn Network::solve_with_overrides(
           max_hl_err = err
         }
       }
-      if max_hl_err <= 1.0e-4 {
+      // Also confirm nodal continuity residual (especially under Wagner PDA)
+      let mut max_pda_mass_err = 0.0
+      if is_pda {
+        for i in 0..<nj {
+          let mut net_in = 0.0
+          for k in 0..<n_links {
+            if links[k].v == i {
+              net_in += flows[k]
+            }
+            if links[k].u == i {
+              net_in -= flows[k]
+            }
+          }
+          let p_head = heads[i] - nodes[i].elev_ft
+          let (d_act, _) = eval_pda_demand(
+            nodes[i].demand_cfs,
+            p_head,
+            pmin_ft,
+            preq_ft,
+            opts.pressure_exponent,
+          )
+          let qe = if nodes[i].emitter_internal > 0.0 && p_head > 0.0 {
+            nodes[i].emitter_internal * @math.pow(p_head, opts.emitter_exponent)
+          } else {
+            0.0
+          }
+          let merr = (net_in - (d_act + qe)).abs()
+          if merr > max_pda_mass_err {
+            max_pda_mass_err = merr
+          }
+        }
+      }
+      if max_hl_err <= 1.0e-4 && max_pda_mass_err <= 1.0e-6 {
         converged = true
         break
       }
@@ -855,6 +1050,8 @@ pub fn Network::solve_with_overrides(
   }
 
   // Build user-unit NodeResults and LinkResults
+  let pmin_out_ft = pressure_to_head_ft(opts.minimum_pressure, units, sp_grav)
+  let preq_out_ft = pressure_to_head_ft(opts.required_pressure, units, sp_grav)
   let node_results : Array[NodeResult] = []
   for i in 0..<n_tot {
     let nd = nodes[i]
@@ -866,8 +1063,19 @@ pub fn Network::solve_with_overrides(
     } else {
       0.0
     }
-    let eff_demand_cfs = if nd.kind == JunctionNode {
-      nd.demand_cfs
+    let (eff_demand_cfs, req_demand_cfs) = if nd.kind == JunctionNode {
+      if opts.demand_model == PDA && nd.demand_cfs > 0.0 {
+        let (d_act, _) = eval_pda_demand(
+          nd.demand_cfs,
+          p_head_ft,
+          pmin_out_ft,
+          preq_out_ft,
+          opts.pressure_exponent,
+        )
+        (d_act, nd.demand_cfs)
+      } else {
+        (nd.demand_cfs, nd.demand_cfs)
+      }
     } else {
       // For reservoirs and tanks, net demand = inflow - outflow (negative means net supply into system)
       let mut net_in = 0.0
@@ -879,13 +1087,22 @@ pub fn Network::solve_with_overrides(
           net_in -= flows[k]
         }
       }
-      net_in
+      (net_in, net_in)
+    }
+    let dem_u = cfs_to_flow(eff_demand_cfs, units)
+    let req_u = cfs_to_flow(req_demand_cfs, units)
+    let deficit_u = if nd.kind == JunctionNode {
+      (req_u - dem_u).max(0.0)
+    } else {
+      0.0
     }
     node_results.push({
       id: nd.id,
       kind: nd.kind,
       elevation: ft_to_length(nd.elev_ft, units),
-      demand: cfs_to_flow(eff_demand_cfs, units),
+      demand: dem_u,
+      demand_requested: req_u,
+      demand_deficit: deficit_u,
       emitter_flow: cfs_to_flow(emitter_cfs, units),
       head: ft_to_length(heads[i], units),
       pressure: head_ft_to_pressure(p_head_ft, units, sp_grav),

@@ -44,6 +44,9 @@ pub fn compute_audit_certificate(
   let mut max_mass_node = ""
   let mut total_supply = 0.0
   let mut total_demand = 0.0
+  let mut total_req_junc = 0.0
+  let mut total_deliv_junc = 0.0
+  let mut total_deficit = 0.0
   let mut min_p = 1.0e30
   let mut min_p_node = ""
   let mut max_p = -1.0e30
@@ -57,6 +60,11 @@ pub fn compute_audit_certificate(
       if err > max_mass_err {
         max_mass_err = err
         max_mass_node = nd.id
+      }
+      if nd.demand_requested > 0.0 {
+        total_req_junc += nd.demand_requested
+        total_deliv_junc += nd.demand.max(0.0)
+        total_deficit += nd.demand_deficit
       }
       if outflow_req >= 0.0 {
         total_demand += outflow_req
@@ -187,6 +195,18 @@ pub fn compute_audit_certificate(
             let ev = eval_minor_loss_valve(q_cfs, d_ft, raw_set + vl.minor_loss)
             (hl_actual_ft - ev.headloss_ft).abs()
           }
+          GPV =>
+            match vl.curve_id {
+              Some(cid) =>
+                match fit_gpv_curve(cid, net.curves, units) {
+                  Ok(pts) => {
+                    let ev = eval_gpv_headloss(q_cfs, pts)
+                    (hl_actual_ft - ev.headloss_ft).abs()
+                  }
+                  Err(_) => 0.0
+                }
+              None => 0.0
+            }
         }
       }
     }
@@ -204,18 +224,27 @@ pub fn compute_audit_certificate(
     max_p = 0.0
   }
   let net_sys = total_supply - total_demand
+  let dsr = if total_req_junc > 1.0e-12 {
+    (total_deliv_junc / total_req_junc).min(1.0).max(0.0)
+  } else {
+    1.0
+  }
   let mass_tol = (total_demand.abs() + 1.0) * 1.0e-4
   let hl_tol = 1.0e-3
   let certified = max_mass_err <= mass_tol && max_hl_err <= hl_tol
 
   {
     certified,
+    demand_model: opts.demand_model,
     max_mass_imbalance: max_mass_err,
     max_mass_imbalance_node: max_mass_node,
     max_headloss_residual: max_hl_err,
     max_headloss_residual_link: max_hl_link,
     total_supply,
     total_demand,
+    total_requested_demand: total_req_junc,
+    total_demand_deficit: total_deficit,
+    demand_satisfaction_ratio: dsr,
     net_system_balance: net_sys,
     min_pressure: min_p,
     min_pressure_node: min_p_node,
@@ -450,6 +479,7 @@ pub fn Network::run_n1_contingency(
           min_pressure: snap.audit.min_pressure,
           min_pressure_node: snap.audit.min_pressure_node,
           pressure_drop_from_baseline: drop,
+          demand_satisfaction_ratio: snap.audit.demand_satisfaction_ratio,
           max_velocity: snap.audit.max_velocity,
           violates_min_pressure: viol,
           criticality_rank: 0,
@@ -469,6 +499,7 @@ pub fn Network::run_n1_contingency(
             ""
           },
           pressure_drop_from_baseline: base_min_p,
+          demand_satisfaction_ratio: 0.0,
           max_velocity: 0.0,
           violates_min_pressure: true,
           criticality_rank: 0,
@@ -483,6 +514,7 @@ pub fn Network::run_n1_contingency(
           min_pressure: 0.0,
           min_pressure_node: "",
           pressure_drop_from_baseline: base_min_p,
+          demand_satisfaction_ratio: 0.0,
           max_velocity: 0.0,
           violates_min_pressure: true,
           criticality_rank: 0,

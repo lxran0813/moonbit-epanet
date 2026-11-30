@@ -26,6 +26,15 @@ pub(all) enum HeadlossFormula {
 }
 
 ///|
+/// Nodal demand delivery model: classic Demand-Driven Analysis (`DDA`)
+/// or Wagner (1988) / EPANET 2.2 Pressure-Driven Analysis (`PDA`).
+#derive(Debug, Eq, ToJson)
+pub(all) enum DemandModel {
+  DDA
+  PDA
+}
+
+///|
 /// Operational status of a link (pipe, pump, or valve).
 #derive(Debug, Eq, ToJson)
 pub(all) enum LinkStatus {
@@ -43,6 +52,7 @@ pub(all) enum ValveType {
   PBV // Pressure Breaker Valve
   FCV // Flow Control Valve
   TCV // Throttle Control Valve
+  GPV // General Purpose Valve (headloss-vs-flow curve)
 }
 
 ///|
@@ -66,7 +76,7 @@ pub(all) enum PumpSpec {
 }
 
 ///|
-/// A 2D (x, y) point on a pump, efficiency, or volume curve.
+/// A 2D (x, y) point on a pump, headloss (GPV), efficiency, or tank volume curve.
 #derive(Debug, Eq, ToJson)
 pub(all) struct CurvePoint {
   x : Double
@@ -74,7 +84,7 @@ pub(all) struct CurvePoint {
 }
 
 ///|
-/// Named curve (e.g. pump head-flow curve).
+/// Named curve (pump head-flow, GPV headloss-flow, or tank volume-level curve).
 #derive(Debug, Eq, ToJson)
 pub(all) struct Curve {
   id : String
@@ -82,7 +92,7 @@ pub(all) struct Curve {
 }
 
 ///|
-/// Named time-varying demand/speed multiplier pattern.
+/// Named time-varying demand/speed/price multiplier pattern.
 #derive(Debug, Eq, ToJson)
 pub(all) struct TimePattern {
   id : String
@@ -116,7 +126,7 @@ pub(all) struct Reservoir {
 }
 
 ///|
-/// Variable-head cylindrical storage tank node.
+/// Variable-head storage tank node (cylindrical or piecewise-linear `volume_curve_id`).
 #derive(Debug, Eq, ToJson)
 pub(all) struct Tank {
   id : String
@@ -126,6 +136,7 @@ pub(all) struct Tank {
   max_level : Double
   diameter : Double
   min_volume : Double
+  volume_curve_id : String?
   can_overflow : Bool
   initial_quality : Double
   x : Double?
@@ -161,10 +172,12 @@ pub(all) struct Pump {
   speed_pattern_id : String?
   initial_status : LinkStatus
   efficiency : Double
+  energy_price : Double?
+  energy_pattern_id : String?
 }
 
 ///|
-/// Control valve link (PRV, PSV, PBV, FCV, or TCV).
+/// Control valve link (`PRV`, `PSV`, `PBV`, `FCV`, `TCV`, or `GPV`).
 #derive(Debug, Eq, ToJson)
 pub(all) struct Valve {
   id : String
@@ -173,12 +186,13 @@ pub(all) struct Valve {
   diameter : Double
   valve_type : ValveType
   setting : Double
+  curve_id : String?
   minor_loss : Double
   initial_status : LinkStatus
 }
 
 ///|
-/// Action performed by a simple control statement.
+/// Action performed by a simple control or rule-based control statement.
 #derive(Debug, Eq, ToJson)
 pub(all) enum ControlAction {
   SetStatus(LinkStatus)
@@ -205,11 +219,90 @@ pub(all) struct SimpleControl {
 }
 
 ///|
-/// Simulation timing, solver tolerance, and water quality parameters.
+/// Target object referenced in an EPANET `[RULES]` premise clause.
+#derive(Debug, Eq, ToJson)
+pub(all) enum RuleObject {
+  NodeObj(String)
+  LinkObj(String)
+  SystemObj
+}
+
+///|
+/// Attribute inspected in an EPANET `[RULES]` premise clause.
+#derive(Debug, Eq, ToJson)
+pub(all) enum RuleAttr {
+  AttrLevel
+  AttrHead
+  AttrPressure
+  AttrDemand
+  AttrStatus
+  AttrFlow
+  AttrSetting
+  AttrTime
+  AttrClockTime
+}
+
+///|
+/// Comparison operator in an EPANET `[RULES]` premise clause.
+#derive(Debug, Eq, ToJson)
+pub(all) enum RuleComp {
+  Eq
+  Ne
+  Lt
+  Le
+  Gt
+  Ge
+}
+
+///|
+/// Right-hand value in an EPANET `[RULES]` premise clause.
+#derive(Debug, Eq, ToJson)
+pub(all) enum RuleValue {
+  NumVal(Double)
+  StatusVal(LinkStatus)
+  TimeVal(Int32)
+}
+
+///|
+/// Single premise clause (`IF` / `AND` / `OR`) of an EPANET `[RULES]` block.
+#derive(Debug, Eq, ToJson)
+pub(all) struct RuleClause {
+  is_or : Bool
+  obj : RuleObject
+  attr : RuleAttr
+  comp : RuleComp
+  value : RuleValue
+}
+
+///|
+/// Action entry inside `THEN` or `ELSE` of an EPANET `[RULES]` block.
+#derive(Debug, Eq, ToJson)
+pub(all) struct RuleAction {
+  link_id : String
+  action : ControlAction
+}
+
+///|
+/// Complete compound operational rule from `[RULES]`.
+#derive(Debug, Eq, ToJson)
+pub(all) struct OperationalRule {
+  id : String
+  clauses : Array[RuleClause]
+  then_actions : Array[RuleAction]
+  else_actions : Array[RuleAction]
+  priority : Double
+}
+
+///|
+/// Simulation timing, solver tolerance, PDA, energy tariff, and water quality parameters.
 #derive(Debug, Eq, ToJson)
 pub(all) struct SimulationOptions {
   units : FlowUnit
   headloss : HeadlossFormula
+  demand_model : DemandModel
+  minimum_pressure : Double
+  required_pressure : Double
+  pressure_exponent : Double
   specific_gravity : Double
   viscosity : Double
   trials : Int32
@@ -229,6 +322,9 @@ pub(all) struct SimulationOptions {
   global_bulk_coeff : Double // 1/day
   global_wall_coeff : Double // ft/day or m/day
   pump_efficiency : Double // default 0.75 (75%)
+  global_energy_price : Double // currency per kWh
+  energy_price_pattern : String?
+  demand_charge : Double // currency per peak kW
 }
 
 ///|
@@ -245,6 +341,7 @@ pub(all) struct Network {
   patterns : Array[TimePattern]
   curves : Array[Curve]
   controls : Array[SimpleControl]
+  rules : Array[OperationalRule]
   options : SimulationOptions
 }
 
@@ -273,7 +370,9 @@ pub(all) struct NodeResult {
   id : String
   kind : NodeKind
   elevation : Double
-  demand : Double
+  demand : Double // actual delivered demand (or net inflow for tanks/reservoirs)
+  demand_requested : Double // requested demand before PDA reduction
+  demand_deficit : Double // demand_requested - demand (>= 0 under PDA shortfall)
   emitter_flow : Double
   head : Double
   pressure : Double
@@ -297,16 +396,20 @@ pub(all) struct LinkResult {
 }
 
 ///|
-/// Independent post-solve hydraulic conservation and quality audit certificate.
+/// Independent post-solve hydraulic conservation and serviceability audit certificate.
 #derive(Debug, Eq, ToJson)
 pub(all) struct AuditCertificate {
   certified : Bool
+  demand_model : DemandModel
   max_mass_imbalance : Double // in user flow units
   max_mass_imbalance_node : String
   max_headloss_residual : Double // in user head units (ft or m)
   max_headloss_residual_link : String
   total_supply : Double
   total_demand : Double
+  total_requested_demand : Double
+  total_demand_deficit : Double
+  demand_satisfaction_ratio : Double // 1.0 when full demand delivered
   net_system_balance : Double
   min_pressure : Double
   min_pressure_node : String
@@ -335,6 +438,20 @@ pub(all) struct HydraulicSnapshot {
 }
 
 ///|
+/// Per-pump wire energy and tariff cost summary over an extended-period simulation.
+#derive(Debug, Eq, ToJson)
+pub(all) struct PumpEnergySummary {
+  pump_id : String
+  utilization_pct : Double
+  avg_power_kw : Double
+  peak_power_kw : Double
+  total_energy_kwh : Double
+  energy_cost : Double
+  demand_charge_cost : Double
+  total_cost : Double
+}
+
+///|
 /// Summary statistics across an extended-period simulation.
 #derive(Debug, Eq, ToJson)
 pub(all) struct EpsSummary {
@@ -348,7 +465,10 @@ pub(all) struct EpsSummary {
   max_pressure_node : String
   max_velocity : Double
   max_velocity_link : String
+  min_demand_satisfaction : Double
   total_pump_energy_kwh : Double
+  total_energy_cost : Double
+  pump_energy : Array[PumpEnergySummary]
 }
 
 ///|
@@ -415,6 +535,7 @@ pub(all) struct N1OutageEntry {
   min_pressure : Double
   min_pressure_node : String
   pressure_drop_from_baseline : Double
+  demand_satisfaction_ratio : Double
   max_velocity : Double
   violates_min_pressure : Bool
   criticality_rank : Int32
@@ -487,6 +608,10 @@ pub fn SimulationOptions::default() -> SimulationOptions {
   {
     units: GPM,
     headloss: HazenWilliams,
+    demand_model: DDA,
+    minimum_pressure: 0.0,
+    required_pressure: 20.0,
+    pressure_exponent: 0.5,
     specific_gravity: 1.0,
     viscosity: 1.0,
     trials: 80,
@@ -506,6 +631,9 @@ pub fn SimulationOptions::default() -> SimulationOptions {
     global_bulk_coeff: 0.0,
     global_wall_coeff: 0.0,
     pump_efficiency: 0.75,
+    global_energy_price: 0.0,
+    energy_price_pattern: None,
+    demand_charge: 0.0,
   }
 }
 
@@ -523,6 +651,7 @@ pub fn Network::empty() -> Network {
     patterns: [],
     curves: [],
     controls: [],
+    rules: [],
     options: SimulationOptions::default(),
   }
 }

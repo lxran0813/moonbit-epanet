@@ -223,6 +223,35 @@ pub fn HeadlossFormula::to_inp_name(self : HeadlossFormula) -> String {
 }
 
 ///|
+/// Convert a volume from user units (`ft^3` for US, `m^3` for SI) to internal `ft^3`.
+pub fn volume_to_ft3(vol : Double, units : FlowUnit) -> Double {
+  if units.is_si() {
+    vol * FT_PER_METER * FT_PER_METER * FT_PER_METER
+  } else {
+    vol
+  }
+}
+
+///|
+/// Convert a volume from internal `ft^3` to user units (`ft^3` for US, `m^3` for SI).
+pub fn ft3_to_volume(vol_ft3 : Double, units : FlowUnit) -> Double {
+  if units.is_si() {
+    vol_ft3 * METER_PER_FT * METER_PER_FT * METER_PER_FT
+  } else {
+    vol_ft3
+  }
+}
+
+///|
+/// Canonical EPANET code of a `DemandModel`.
+pub fn DemandModel::to_inp_name(self : DemandModel) -> String {
+  match self {
+    DDA => "DDA"
+    PDA => "PDA"
+  }
+}
+
+///|
 /// Canonical EPANET code of a `ValveType` for `.inp` output.
 pub fn ValveType::to_inp_name(self : ValveType) -> String {
   match self {
@@ -231,6 +260,7 @@ pub fn ValveType::to_inp_name(self : ValveType) -> String {
     PBV => "PBV"
     FCV => "FCV"
     TCV => "TCV"
+    GPV => "GPV"
   }
 }
 

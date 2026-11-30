@@ -384,3 +384,235 @@ pub fn eval_minor_loss_valve(
   let dh = (2.0 * r * q_eff).max(1.0e-7)
   { headloss_ft: h, derivative_ft_per_cfs: dh, friction_factor: 0.0, }
 }
+
+///|
+/// Fit a General Purpose Valve (`GPV`) headloss-vs-flow curve into internal `(Q_cfs, h_ft)` points.
+pub fn fit_gpv_curve(
+  curve_id : String,
+  curves : Array[Curve],
+  units : FlowUnit,
+) -> Result[Array[(Double, Double)], EpanetError] {
+  for c in curves {
+    if c.id == curve_id {
+      let pts : Array[(Double, Double)] = []
+      for pt in c.points {
+        pts.push((flow_to_cfs(pt.x, units), length_to_ft(pt.y, units)))
+      }
+      return Ok(pts)
+    }
+  }
+  Err(UnknownElement("GPV headloss curve: " + curve_id))
+}
+
+///|
+/// Evaluate General Purpose Valve (`GPV`) piecewise-linear headloss `h(Q)` and derivative `dh/dQ`
+/// in internal CFS / ft units (antisymmetric for reverse flow).
+pub fn eval_gpv_headloss(
+  q_cfs : Double,
+  pts : Array[(Double, Double)],
+) -> LinkHeadlossEval {
+  let n = pts.length()
+  if n == 0 {
+    return {
+      headloss_ft: 0.0,
+      derivative_ft_per_cfs: 1.0,
+      friction_factor: 0.0,
+    }
+  }
+  if n == 1 {
+    let slope = if pts[0].0 > 1.0e-9 {
+      (pts[0].1 / pts[0].0).max(1.0e-5)
+    } else {
+      1.0
+    }
+    return {
+      headloss_ft: slope * q_cfs,
+      derivative_ft_per_cfs: slope,
+      friction_factor: 0.0,
+    }
+  }
+  let aq = q_cfs.abs()
+  let sgn = if q_cfs < 0.0 { -1.0 } else { 1.0 }
+  let mut seg = 0
+  if aq <= pts[0].0 {
+    seg = 0
+  } else if aq >= pts[n - 1].0 {
+    seg = n - 2
+  } else {
+    for i in 0..<(n - 1) {
+      if aq >= pts[i].0 && aq <= pts[i + 1].0 {
+        seg = i
+        break
+      }
+    }
+  }
+  let (x0, y0) = pts[seg]
+  let (x1, y1) = pts[seg + 1]
+  let slope = ((y1 - y0) / (x1 - x0)).max(1.0e-6)
+  let h_mag = if aq < pts[0].0 && pts[0].0 > 1.0e-9 && pts[0].1 > 0.0 {
+    pts[0].1 / pts[0].0 * aq
+  } else {
+    y0 + slope * (aq - x0)
+  }
+  {
+    headloss_ft: sgn * h_mag,
+    derivative_ft_per_cfs: slope,
+    friction_factor: 0.0,
+  }
+}
+
+///|
+/// Convert a tank water level (`level_ft` above tank bottom) into stored volume (`ft^3`),
+/// supporting both cylindrical geometry and custom `[TANKS]` `volume_curve_id`.
+pub fn tank_level_to_vol_ft3(
+  tank : Tank,
+  level_ft : Double,
+  curves : Array[Curve],
+  units : FlowUnit,
+) -> Double {
+  match tank.volume_curve_id {
+    None => {
+      let d_ft = length_to_ft(tank.diameter, units)
+      let area = 0.25 * @math.PI * d_ft * d_ft
+      area * level_ft.max(0.0)
+    }
+    Some(cid) => {
+      for c in curves {
+        if c.id == cid && c.points.length() >= 2 {
+          let lvl_u = ft_to_length(level_ft, units)
+          let pts = c.points
+          let n = pts.length()
+          let mut seg = 0
+          if lvl_u <= pts[0].x {
+            seg = 0
+          } else if lvl_u >= pts[n - 1].x {
+            seg = n - 2
+          } else {
+            for i in 0..<(n - 1) {
+              if lvl_u >= pts[i].x && lvl_u <= pts[i + 1].x {
+                seg = i
+                break
+              }
+            }
+          }
+          let dx = pts[seg + 1].x - pts[seg].x
+          let frac = if dx.abs() > 1.0e-12 {
+            (lvl_u - pts[seg].x) / dx
+          } else {
+            0.0
+          }
+          let vol_u = pts[seg].y + frac * (pts[seg + 1].y - pts[seg].y)
+          return volume_to_ft3(vol_u.max(0.0), units)
+        }
+      }
+      let d_ft = length_to_ft(tank.diameter, units)
+      0.25 * @math.PI * d_ft * d_ft * level_ft.max(0.0)
+    }
+  }
+}
+
+///|
+/// Inverse of `tank_level_to_vol_ft3`: convert stored volume (`ft^3`) back into water level (`ft`).
+pub fn tank_vol_ft3_to_level_ft(
+  tank : Tank,
+  vol_ft3 : Double,
+  curves : Array[Curve],
+  units : FlowUnit,
+) -> Double {
+  match tank.volume_curve_id {
+    None => {
+      let d_ft = length_to_ft(tank.diameter, units)
+      let area = 0.25 * @math.PI * d_ft * d_ft
+      vol_ft3.max(0.0) / area
+    }
+    Some(cid) => {
+      for c in curves {
+        if c.id == cid && c.points.length() >= 2 {
+          let vol_u = ft3_to_volume(vol_ft3.max(0.0), units)
+          let pts = c.points
+          let n = pts.length()
+          let mut seg = 0
+          if vol_u <= pts[0].y {
+            seg = 0
+          } else if vol_u >= pts[n - 1].y {
+            seg = n - 2
+          } else {
+            for i in 0..<(n - 1) {
+              if vol_u >= pts[i].y && vol_u <= pts[i + 1].y {
+                seg = i
+                break
+              }
+            }
+          }
+          let dy = pts[seg + 1].y - pts[seg].y
+          let frac = if dy.abs() > 1.0e-12 {
+            (vol_u - pts[seg].y) / dy
+          } else {
+            0.0
+          }
+          let lvl_u = pts[seg].x + frac * (pts[seg + 1].x - pts[seg].x)
+          return length_to_ft(lvl_u, units)
+        }
+      }
+      let d_ft = length_to_ft(tank.diameter, units)
+      vol_ft3.max(0.0) / (0.25 * @math.PI * d_ft * d_ft)
+    }
+  }
+}
+
+///|
+/// Evaluate Wagner (1988) / EPANET 2.2 Pressure-Driven Analysis (PDA) delivered demand (in CFS)
+/// and its analytical head derivative `d(demand)/dH` (in CFS/ft).
+pub fn eval_pda_demand(
+  req_cfs : Double,
+  pressure_head_ft : Double,
+  pmin_ft : Double,
+  preq_ft : Double,
+  exponent : Double,
+) -> (Double, Double) {
+  if req_cfs <= 0.0 {
+    return (req_cfs, 0.0)
+  }
+  if pressure_head_ft <= pmin_ft {
+    return (0.0, 0.0)
+  }
+  if pressure_head_ft >= preq_ft {
+    return (req_cfs, 0.0)
+  }
+  let span = preq_ft - pmin_ft
+  let s = (pressure_head_ft - pmin_ft) / span
+  let delivered = req_cfs * @math.pow(s, exponent)
+  let s_deriv = s.max(1.0e-6)
+  let deriv = exponent * req_cfs / span * @math.pow(s_deriv, exponent - 1.0)
+  (delivered, deriv)
+}
+
+///|
+/// Evaluate the inverse virtual-link headloss `h_pda(q) = (Preq - Pmin) * (q / D_req)^(1 / beta)`
+/// and its derivative `dh/dq` for Todini / EPANET 2.2 virtual-link Global Gradient PDA.
+/// Reformulating Wagner PDA as a monotone virtual link removes the infinite `dD/dH` singularity
+/// at `P -> Pmin+` and prevents cross-band Newton oscillation during severe pipe outages.
+pub fn eval_pda_virtual_link(
+  q_cfs : Double,
+  req_cfs : Double,
+  span_ft : Double,
+  exponent : Double,
+) -> LinkHeadlossEval {
+  let req = req_cfs.max(1.0e-12)
+  let span = span_ft.max(1.0e-6)
+  let beta = exponent.max(1.0e-3)
+  let inv_exp = 1.0 / beta
+  let q_eps = (1.0e-7 * req).max(1.0e-11)
+  if q_cfs <= q_eps {
+    let r_lin = span / req * @math.pow(q_eps / req, inv_exp - 1.0)
+    return {
+      headloss_ft: r_lin * q_cfs,
+      derivative_ft_per_cfs: r_lin.max(1.0e-7),
+      friction_factor: 0.0,
+    }
+  }
+  let frac = q_cfs / req
+  let hl = span * @math.pow(frac, inv_exp)
+  let dh = (inv_exp * span / req * @math.pow(frac, inv_exp - 1.0)).max(1.0e-7)
+  { headloss_ft: hl, derivative_ft_per_cfs: dh, friction_factor: 0.0, }
+}

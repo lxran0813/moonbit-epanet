@@ -83,10 +83,18 @@ pub fn Network::solve_water_quality(
       None => 0.0
     }
     node_q.push(init_v)
-    let d_ft = length_to_ft(t.diameter, units)
-    let area = 0.25 * @math.PI * d_ft * d_ft
-    tank_vol_ft3[i] = area * length_to_ft(t.init_level, units)
-    tank_min_vol_ft3[i] = (area * length_to_ft(t.min_level, units)).max(1.0)
+    tank_vol_ft3[i] = tank_level_to_vol_ft3(
+      t,
+      length_to_ft(t.init_level, units),
+      self.curves,
+      units,
+    )
+    tank_min_vol_ft3[i] = tank_level_to_vol_ft3(
+      t,
+      length_to_ft(t.min_level, units),
+      self.curves,
+      units,
+    ).max(1.0)
   }
   let n_nodes = node_ids.length()
 
