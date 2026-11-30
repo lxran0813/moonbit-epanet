@@ -14,6 +14,7 @@ Usage:
   node tools/epanet.cjs fireflow <network.inp> <required_flow> <min_pressure>
   node tools/epanet.cjs n1 <network.inp> <min_pressure>
   node tools/epanet.cjs svg <network.inp> [output.svg]
+  node tools/epanet.cjs report <network.inp> [output.html]
 
 Exit codes:
   0  Solved and certified (or fire-flow passed / SVG written)
@@ -122,6 +123,18 @@ function main() {
   } else if (cmd === "svg") {
     const out = core.render_svg_from_inp(inpText);
     if (!out.startsWith("<svg")) {
+      process.stderr.write(out + "\n");
+      process.exit(2);
+    }
+    if (argv.length >= 3) {
+      fs.writeFileSync(argv[2], out, "utf8");
+      process.exit(0);
+    } else {
+      writeStdoutAndExit(out, 0);
+    }
+  } else if (cmd === "report") {
+    const out = core.render_report_html_from_inp(inpText);
+    if (!out.startsWith("<!doctype html>")) {
       process.stderr.write(out + "\n");
       process.exit(2);
     }

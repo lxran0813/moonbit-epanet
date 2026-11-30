@@ -23,11 +23,17 @@ pub const WATER_GAMMA_LB_FT3 : Double = 62.4
 
 pub const WATER_VISCOSITY_FT2S : Double = 0.000011
 
+pub fn apply_operational_rules(Array[OperationalRule], RuleEvalContext, Map[String, LinkStatus], Map[String, Double]) -> Unit
+
 pub fn benchmark_hanoi_inp() -> String
 
 pub fn benchmark_net1_inp() -> String
 
+pub fn benchmark_pda_gpv_inp() -> String
+
 pub fn benchmark_prv_darcy_inp() -> String
+
+pub fn benchmark_rules_tariff_inp() -> String
 
 pub fn benchmark_three_reservoir_inp() -> String
 
@@ -49,15 +55,29 @@ pub fn dw_roughness_to_ft(Double, FlowUnit) -> Double
 
 pub fn emitter_coeff_to_internal(Double, FlowUnit, Double, Double) -> Double
 
+pub fn eval_gpv_headloss(Double, Array[(Double, Double)]) -> LinkHeadlossEval
+
 pub fn eval_minor_loss_valve(Double, Double, Double) -> LinkHeadlossEval
+
+pub fn eval_pda_demand(Double, Double, Double, Double, Double) -> (Double, Double)
+
+pub fn eval_pda_virtual_link(Double, Double, Double, Double) -> LinkHeadlossEval
 
 pub fn eval_pipe_headloss(Double, Double, Double, Double, Double, HeadlossFormula, FlowUnit, Double) -> LinkHeadlossEval
 
 pub fn eval_pump_headloss(Double, FittedPumpCurve, Double, Double) -> LinkHeadlossEval
 
+pub fn eval_rule_clause(RuleClause, RuleEvalContext) -> Bool
+
+pub fn eval_rule_condition(OperationalRule, RuleEvalContext) -> Bool
+
+pub fn fit_gpv_curve(String, Array[Curve], FlowUnit) -> Result[Array[(Double, Double)], EpanetError]
+
 pub fn fit_pump_curve(PumpSpec, Array[Curve], FlowUnit) -> Result[FittedPumpCurve, EpanetError]
 
 pub fn flow_to_cfs(Double, FlowUnit) -> Double
+
+pub fn ft3_to_volume(Double, FlowUnit) -> Double
 
 pub fn ft_to_diameter(Double, FlowUnit) -> Double
 
@@ -77,9 +97,19 @@ pub fn pump_power_to_ftlbfs(Double, FlowUnit) -> Double
 
 pub fn pump_shutoff_head_ft(FittedPumpCurve, Double) -> Double
 
+pub fn render_eps_report_html(Network, EpsResult, quality? : QualityResult) -> String
+
 pub fn render_hydraulic_svg(Network, HydraulicSnapshot, width? : Int32, height? : Int32) -> String
 
+pub fn render_steady_report_html(Network, HydraulicSnapshot) -> String
+
 pub fn solve_linear_system(Int32, Array[Double], Array[Double], Int32) -> Result[Array[Double], EpanetError]
+
+pub fn tank_level_to_vol_ft3(Tank, Double, Array[Curve], FlowUnit) -> Double
+
+pub fn tank_vol_ft3_to_level_ft(Tank, Double, Array[Curve], FlowUnit) -> Double
+
+pub fn volume_to_ft3(Double, FlowUnit) -> Double
 
 // Errors
 
@@ -87,12 +117,16 @@ pub fn solve_linear_system(Int32, Array[Double], Array[Double], Int32) -> Result
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) struct AuditCertificate {
   certified : Bool
+  demand_model : DemandModel
   max_mass_imbalance : Double
   max_mass_imbalance_node : String
   max_headloss_residual : Double
   max_headloss_residual_link : String
   total_supply : Double
   total_demand : Double
+  total_requested_demand : Double
+  total_demand_deficit : Double
+  demand_satisfaction_ratio : Double
   net_system_balance : Double
   min_pressure : Double
   min_pressure_node : String
@@ -132,6 +166,13 @@ pub(all) struct CurvePoint {
 }
 
 #derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum DemandModel {
+  DDA
+  PDA
+}
+pub fn DemandModel::to_inp_name(Self) -> String
+
+#derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum EpanetError {
   ParseError(Int32, String, String)
   ValidationError(String, String)
@@ -161,7 +202,10 @@ pub(all) struct EpsSummary {
   max_pressure_node : String
   max_velocity : Double
   max_velocity_link : String
+  min_demand_satisfaction : Double
   total_pump_energy_kwh : Double
+  total_energy_cost : Double
+  pump_energy : Array[PumpEnergySummary]
 }
 
 #derive(Eq, @debug.Debug, @json.ToJson)
@@ -304,6 +348,7 @@ pub(all) struct N1OutageEntry {
   min_pressure : Double
   min_pressure_node : String
   pressure_drop_from_baseline : Double
+  demand_satisfaction_ratio : Double
   max_velocity : Double
   violates_min_pressure : Bool
   criticality_rank : Int32
@@ -321,6 +366,7 @@ pub(all) struct Network {
   patterns : Array[TimePattern]
   curves : Array[Curve]
   controls : Array[SimpleControl]
+  rules : Array[OperationalRule]
   options : SimulationOptions
 }
 pub fn Network::empty() -> Self
@@ -356,9 +402,20 @@ pub(all) struct NodeResult {
   kind : NodeKind
   elevation : Double
   demand : Double
+  demand_requested : Double
+  demand_deficit : Double
   emitter_flow : Double
   head : Double
   pressure : Double
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct OperationalRule {
+  id : String
+  clauses : Array[RuleClause]
+  then_actions : Array[RuleAction]
+  else_actions : Array[RuleAction]
+  priority : Double
 }
 
 #derive(Eq, @debug.Debug, @json.ToJson)
@@ -386,6 +443,20 @@ pub(all) struct Pump {
   speed_pattern_id : String?
   initial_status : LinkStatus
   efficiency : Double
+  energy_price : Double?
+  energy_pattern_id : String?
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct PumpEnergySummary {
+  pump_id : String
+  utilization_pct : Double
+  avg_power_kw : Double
+  peak_power_kw : Double
+  total_energy_kwh : Double
+  energy_cost : Double
+  demand_charge_cost : Double
+  total_cost : Double
 }
 
 #derive(Eq, @debug.Debug, @json.ToJson)
@@ -429,6 +500,71 @@ pub(all) struct Reservoir {
 }
 
 #derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct RuleAction {
+  link_id : String
+  action : ControlAction
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum RuleAttr {
+  AttrLevel
+  AttrHead
+  AttrPressure
+  AttrDemand
+  AttrStatus
+  AttrFlow
+  AttrSetting
+  AttrTime
+  AttrClockTime
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct RuleClause {
+  is_or : Bool
+  obj : RuleObject
+  attr : RuleAttr
+  comp : RuleComp
+  value : RuleValue
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum RuleComp {
+  Eq
+  Ne
+  Lt
+  Le
+  Gt
+  Ge
+}
+
+pub(all) struct RuleEvalContext {
+  time_sec : Int32
+  clocktime_sec : Int32
+  node_level : Map[String, Double]
+  node_head : Map[String, Double]
+  node_pressure : Map[String, Double]
+  node_demand : Map[String, Double]
+  link_status : Map[String, LinkStatus]
+  link_flow : Map[String, Double]
+  link_setting : Map[String, Double]
+  system_demand : Double
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum RuleObject {
+  NodeObj(String)
+  LinkObj(String)
+  SystemObj
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum RuleValue {
+  NumVal(Double)
+  StatusVal(LinkStatus)
+  TimeVal(Int32)
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) struct SimpleControl {
   link_id : String
   action : ControlAction
@@ -439,6 +575,10 @@ pub(all) struct SimpleControl {
 pub(all) struct SimulationOptions {
   units : FlowUnit
   headloss : HeadlossFormula
+  demand_model : DemandModel
+  minimum_pressure : Double
+  required_pressure : Double
+  pressure_exponent : Double
   specific_gravity : Double
   viscosity : Double
   trials : Int32
@@ -458,6 +598,9 @@ pub(all) struct SimulationOptions {
   global_bulk_coeff : Double
   global_wall_coeff : Double
   pump_efficiency : Double
+  global_energy_price : Double
+  energy_price_pattern : String?
+  demand_charge : Double
 }
 pub fn SimulationOptions::default() -> Self
 
@@ -495,6 +638,7 @@ pub(all) struct Tank {
   max_level : Double
   diameter : Double
   min_volume : Double
+  volume_curve_id : String?
   can_overflow : Bool
   initial_quality : Double
   x : Double?
@@ -515,6 +659,7 @@ pub(all) struct Valve {
   diameter : Double
   valve_type : ValveType
   setting : Double
+  curve_id : String?
   minor_loss : Double
   initial_status : LinkStatus
 }
@@ -526,6 +671,7 @@ pub(all) enum ValveType {
   PBV
   FCV
   TCV
+  GPV
 }
 pub fn ValveType::to_inp_name(Self) -> String
 

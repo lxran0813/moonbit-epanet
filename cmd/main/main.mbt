@@ -1,9 +1,10 @@
 ///|
-/// Run all five built-in hydraulic benchmarks (Two-Loop, US EPA Net1 24h EPS + Chlorine + Age,
-/// Hanoi 32-node, Multi-Zone PRV Darcy-Weisbach, and Three-Reservoir Analytical) and print
-/// audited JSON summaries.
+/// Run all seven built-in hydraulic benchmarks (Two-Loop, Hanoi 32-node, Multi-Zone PRV
+/// Darcy-Weisbach, Three-Reservoir Analytical, Wagner PDA + GPV, US EPA Net1 24h EPS +
+/// Chlorine + Water Age, and Compound [RULES] + Non-Cylindrical Tank + TOU Tariff EPS)
+/// and print audited JSON summaries.
 fn main {
-  let names = ["two_loop", "hanoi", "prv_darcy", "three_reservoir"]
+  let names = ["two_loop", "hanoi", "prv_darcy", "three_reservoir", "pda_gpv"]
   for name in names {
     let net = @epanet.load_benchmark(name).unwrap()
     let snap = net.solve_steady_state().unwrap()
@@ -31,4 +32,14 @@ fn main {
     "water_age_max_hr": ToJson::to_json(age.max_node_value),
   }
   println(eps_out.stringify())
+
+  // Compound [RULES] + Non-Cylindrical Tank Volume Curve + [ENERGY] TOU Tariff EPS
+  let rt = @epanet.load_benchmark("rules_tariff").unwrap()
+  let rt_eps = rt.solve_eps().unwrap()
+  let rt_out : Json = {
+    "benchmark": ToJson::to_json("rules_tariff_24h_eps"),
+    "snapshots": ToJson::to_json(rt_eps.snapshots.length()),
+    "summary": ToJson::to_json(rt_eps.summary),
+  }
+  println(rt_out.stringify())
 }
