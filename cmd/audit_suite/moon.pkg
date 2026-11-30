@@ -1,0 +1,5 @@
+import {
+  "lxran0813/epanet",
+}
+
+pkgtype(kind: "executable")

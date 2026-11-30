@@ -1,0 +1,6 @@
+import {
+  "lxran0813/epanet",
+  "moonbitlang/core/env",
+}
+
+pkgtype(kind: "executable")

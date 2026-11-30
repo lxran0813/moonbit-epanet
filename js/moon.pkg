@@ -1,0 +1,11 @@
+supported_targets = "js"
+
+pkgtype(kind: "foreign_library")
+
+import {
+  "lxran0813/epanet",
+}
+
+options(
+  link: { "js": { "format": "cjs" } },
+)
