@@ -1,0 +1,356 @@
+///|
+/// Classic Alperovits & Shamir (1977) Two-Loop Benchmark Network (SI Metric, CMH, Hazen-Williams C=130).
+/// 1 Reservoir, 6 Junctions, 8 Pipes. Standard civil-engineering literature benchmark.
+pub fn benchmark_two_loop_inp() -> String {
+  let inp =
+    #|[TITLE]
+    #|Alperovits & Shamir (1977) Two-Loop Benchmark Network
+    #|
+    #|[JUNCTIONS]
+    #|;ID     Elev    Demand
+    #|2       150.0   100.0
+    #|3       160.0   100.0
+    #|4       155.0   120.0
+    #|5       150.0   270.0
+    #|6       165.0   330.0
+    #|7       160.0   200.0
+    #|
+    #|[RESERVOIRS]
+    #|;ID     Head
+    #|1       210.0
+    #|
+    #|[PIPES]
+    #|;ID     Node1   Node2   Length  Diam(mm)  Roughness  MinorLoss  Status
+    #|P1      1       2       1000.0  457.2     130.0      0.0        Open
+    #|P2      2       3       1000.0  254.0     130.0      0.0        Open
+    #|P3      2       4       1000.0  406.4     130.0      0.0        Open
+    #|P4      4       5       1000.0  101.6     130.0      0.0        Open
+    #|P5      4       6       1000.0  406.4     130.0      0.0        Open
+    #|P6      6       7       1000.0  254.0     130.0      0.0        Open
+    #|P7      3       5       1000.0  254.0     130.0      0.0        Open
+    #|P8      7       5       1000.0  25.4      130.0      0.0        Open
+    #|
+    #|[OPTIONS]
+    #|Units               CMH
+    #|Headloss            H-W
+    #|Trials              100
+    #|Accuracy            0.0000001
+    #|
+    #|[COORDINATES]
+    #|1       0.0     200.0
+    #|2       100.0   200.0
+    #|3       200.0   200.0
+    #|4       100.0   100.0
+    #|5       200.0   100.0
+    #|6       100.0   0.0
+    #|7       200.0   0.0
+    #|
+    #|[END]
+  inp
+}
+
+///|
+/// US EPA EPANET 2.2 Official Net1 Example Network (US GPM, Hazen-Williams, 24h EPS, Pump, Tank, Controls, Chlorine).
+/// Public domain US EPA reference benchmark from Rossman (2020) EPANET 2.2 User Manual.
+pub fn benchmark_net1_inp() -> String {
+  let inp =
+    #|[TITLE]
+    #|EPANET 2.2 Net1 Example - 24h EPS with Pump, Tank, Controls & Chlorine Decay
+    #|
+    #|[JUNCTIONS]
+    #|;ID     Elev    Demand  Pattern
+    #|10      710     0
+    #|11      710     150
+    #|12      700     150
+    #|13      695     100
+    #|21      700     150
+    #|22      695     200
+    #|23      690     150
+    #|31      700     100
+    #|32      710     100
+    #|
+    #|[RESERVOIRS]
+    #|;ID     Head
+    #|9       800
+    #|
+    #|[TANKS]
+    #|;ID     Elev    InitLvl MinLvl  MaxLvl  Diam    MinVol
+    #|2       850     120     100     150     50.5    0
+    #|
+    #|[PIPES]
+    #|;ID     Node1   Node2   Length  Diam    Rough   Minor   Status
+    #|10      10      11      10530   18      100     0       Open
+    #|11      11      12      5280    14      100     0       Open
+    #|12      12      13      5280    10      100     0       Open
+    #|21      21      22      5280    10      100     0       Open
+    #|22      22      23      5280    12      100     0       Open
+    #|31      31      32      5280    6       100     0       Open
+    #|110     2       12      200     18      100     0       Open
+    #|111     11      21      5280    10      100     0       Open
+    #|112     12      22      5280    12      100     0       Open
+    #|113     13      23      5280    8       100     0       Open
+    #|121     21      31      5280    8       100     0       Open
+    #|122     22      32      5280    6       100     0       Open
+    #|
+    #|[PUMPS]
+    #|;ID     Node1   Node2   Parameters
+    #|9       9       10      HEAD 1
+    #|
+    #|[PATTERNS]
+    #|;ID     Multipliers (2-hour pattern timestep over 24h)
+    #|1       1.0     1.2     1.4     1.6     1.4     1.2
+    #|1       1.0     0.8     0.6     0.4     0.6     0.8
+    #|
+    #|[CURVES]
+    #|;ID     X-Flow(GPM)  Y-Head(ft)
+    #|1       1500         250
+    #|
+    #|[CONTROLS]
+    #|LINK 9 OPEN IF NODE 2 BELOW 110
+    #|LINK 9 CLOSED IF NODE 2 ABOVE 140
+    #|
+    #|[QUALITY]
+    #|;ID     InitQual (mg/L Chlorine)
+    #|9       1.0
+    #|10      0.5
+    #|11      0.5
+    #|12      0.5
+    #|13      0.5
+    #|21      0.5
+    #|22      0.5
+    #|23      0.5
+    #|31      0.5
+    #|32      0.5
+    #|2       1.0
+    #|
+    #|[REACTIONS]
+    #|Global Bulk     -0.5
+    #|Global Wall     -1.0
+    #|
+    #|[TIMES]
+    #|Duration            24:00
+    #|Hydraulic Timestep  1:00
+    #|Quality Timestep    0:05
+    #|Pattern Timestep    2:00
+    #|Pattern Start       0:00
+    #|Report Timestep     1:00
+    #|Report Start        0:00
+    #|
+    #|[OPTIONS]
+    #|Units               GPM
+    #|Headloss            H-W
+    #|Specific Gravity    1.0
+    #|Viscosity           1.0
+    #|Trials              80
+    #|Accuracy            0.000001
+    #|Pattern             1
+    #|Quality             Chlorine
+    #|
+    #|[COORDINATES]
+    #|10      20.0    70.0
+    #|11      30.0    70.0
+    #|12      50.0    70.0
+    #|13      70.0    70.0
+    #|21      30.0    40.0
+    #|22      50.0    40.0
+    #|23      70.0    40.0
+    #|31      30.0    10.0
+    #|32      50.0    10.0
+    #|9       10.0    70.0
+    #|2       50.0    90.0
+    #|
+    #|[END]
+  inp
+}
+
+///|
+/// Classic Fujiwara & Khang (1990) Hanoi Water Distribution Benchmark Network.
+/// 1 Reservoir, 31 Demand Junctions, 34 Looped Pipes (SI CMH, Hazen-Williams C=130, uniform base design).
+pub fn benchmark_hanoi_inp() -> String {
+  let inp =
+    #|[TITLE]
+    #|Fujiwara & Khang (1990) Hanoi 32-Node Municipal Benchmark Network
+    #|
+    #|[JUNCTIONS]
+    #|;ID  Elev  Demand(CMH)
+    #|2    0     890
+    #|3    0     850
+    #|4    0     130
+    #|5    0     725
+    #|6    0     1005
+    #|7    0     1350
+    #|8    0     550
+    #|9    0     525
+    #|10   0     525
+    #|11   0     500
+    #|12   0     560
+    #|13   0     940
+    #|14   0     615
+    #|15   0     280
+    #|16   0     310
+    #|17   0     865
+    #|18   0     1345
+    #|19   0     60
+    #|20   0     1275
+    #|21   0     930
+    #|22   0     485
+    #|23   0     1045
+    #|24   0     820
+    #|25   0     170
+    #|26   0     900
+    #|27   0     370
+    #|28   0     290
+    #|29   0     360
+    #|30   0     360
+    #|31   0     105
+    #|32   0     805
+    #|
+    #|[RESERVOIRS]
+    #|1    100
+    #|
+    #|[PIPES]
+    #|;ID   N1   N2   Len(m)  Diam(mm)  C
+    #|1     1    2    100     1016      130
+    #|2     2    3    1350    1016      130
+    #|3     3    4    900     1016      130
+    #|4     4    5    1150    1016      130
+    #|5     5    6    1450    1016      130
+    #|6     6    7    450     1016      130
+    #|7     7    8    850     1016      130
+    #|8     8    9    850     1016      130
+    #|9     9    10   800     1016      130
+    #|10    10   11   950     762       130
+    #|11    11   12   1200    762       130
+    #|12    12   13   3500    609.6     130
+    #|13    10   14   800     508       130
+    #|14    14   15   500     406.4     130
+    #|15    15   16   550     304.8     130
+    #|16    16   17   2730    406.4     130
+    #|17    17   18   1750    508       130
+    #|18    18   19   800     609.6     130
+    #|19    19   3    400     609.6     130
+    #|20    3    20   2200    1016      130
+    #|21    20   21   1500    508       130
+    #|22    21   22   500     304.8     130
+    #|23    20   23   2650    1016      130
+    #|24    23   24   1230    762       130
+    #|25    24   25   1300    762       130
+    #|26    25   26   850     508       130
+    #|27    26   27   300     406.4     130
+    #|28    27   16   750     304.8     130
+    #|29    23   28   1500    508       130
+    #|30    28   29   2000    406.4     130
+    #|31    29   30   1600    406.4     130
+    #|32    30   31   150     304.8     130
+    #|33    31   32   860     406.4     130
+    #|34    32   25   950     609.6     130
+    #|
+    #|[OPTIONS]
+    #|Units     CMH
+    #|Headloss  H-W
+    #|Trials    100
+    #|Accuracy  0.0000001
+    #|
+    #|[END]
+  inp
+}
+
+///|
+/// Multi-zone Darcy-Weisbach benchmark exercising PRV pressure regulation, FCV flow limiting,
+/// and check-valve reverse-flow blocking in SI metric (LPS) units.
+pub fn benchmark_prv_darcy_inp() -> String {
+  let inp =
+    #|[TITLE]
+    #|Multi-Zone Darcy-Weisbach Network with PRV, FCV, and Check Valve
+    #|
+    #|[JUNCTIONS]
+    #|;ID     Elev(m)  Demand(LPS)
+    #|J1      20.0     15.0
+    #|J2      15.0     25.0
+    #|J3      10.0     30.0
+    #|J4      10.0     20.0
+    #|J5      12.0     10.0
+    #|
+    #|[RESERVOIRS]
+    #|;ID     Head(m)
+    #|R1      100.0
+    #|
+    #|[PIPES]
+    #|;ID     N1   N2   Len(m)  Diam(mm)  Eps(mm)  Minor  Status
+    #|P1      R1   J1   600.0   250.0     0.15     0.5    Open
+    #|P2      J2   J3   500.0   200.0     0.15     0.0    Open
+    #|P3      J3   J4   400.0   150.0     0.15     0.0    Open
+    #|P4      J2   J4   450.0   150.0     0.15     0.0    Open
+    #|P5      J4   J5   300.0   150.0     0.15     0.0    CV
+    #|
+    #|[VALVES]
+    #|;ID     N1   N2   Diam(mm)  Type  Setting  Minor
+    #|V_PRV   J1   J2   200.0     PRV   40.0     0.2
+    #|
+    #|[OPTIONS]
+    #|Units     LPS
+    #|Headloss  D-W
+    #|Trials    100
+    #|Accuracy  0.0000001
+    #|
+    #|[COORDINATES]
+    #|R1      0.0     100.0
+    #|J1      100.0   100.0
+    #|J2      200.0   100.0
+    #|J3      300.0   150.0
+    #|J4      300.0   50.0
+    #|J5      400.0   50.0
+    #|
+    #|[END]
+  inp
+}
+
+///|
+/// Classic textbook Three-Reservoir Junction analytical benchmark (Darcy-Weisbach, SI LPS).
+pub fn benchmark_three_reservoir_inp() -> String {
+  let inp =
+    #|[TITLE]
+    #|Classic Three-Reservoir Junction Benchmark (Darcy-Weisbach)
+    #|
+    #|[JUNCTIONS]
+    #|J       0.0     0.0
+    #|
+    #|[RESERVOIRS]
+    #|RA      100.0
+    #|RB      70.0
+    #|RC      40.0
+    #|
+    #|[PIPES]
+    #|PA      RA   J   1000.0  300.0   0.26   0.0   Open
+    #|PB      RB   J   800.0   250.0   0.26   0.0   Open
+    #|PC      J    RC  1200.0  200.0   0.26   0.0   Open
+    #|
+    #|[OPTIONS]
+    #|Units     LPS
+    #|Headloss  D-W
+    #|Trials    100
+    #|Accuracy  0.00000001
+    #|
+    #|[COORDINATES]
+    #|RA      0.0     120.0
+    #|RB      0.0     40.0
+    #|J       120.0   80.0
+    #|RC      240.0   80.0
+    #|
+    #|[END]
+  inp
+}
+
+///|
+/// Parse and return a named built-in benchmark network:
+/// `"two_loop"`, `"net1"`, `"hanoi"`, `"prv_darcy"`, or `"three_reservoir"`.
+pub fn load_benchmark(name : String) -> Result[Network, EpanetError] {
+  match name {
+    "two_loop" => Network::from_inp(benchmark_two_loop_inp())
+    "net1" => Network::from_inp(benchmark_net1_inp())
+    "hanoi" => Network::from_inp(benchmark_hanoi_inp())
+    "prv_darcy" => Network::from_inp(benchmark_prv_darcy_inp())
+    "three_reservoir" => Network::from_inp(benchmark_three_reservoir_inp())
+    _ => Err(UnknownElement("benchmark: " + name))
+  }
+}

@@ -1,0 +1,534 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "lxran0813/epanet"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub const FTLBFS_PER_HP : Double = 550.0
+
+pub const FT_PER_METER : Double = 3.280839895013123
+
+pub const GRAVITY_FT_S2 : Double = 32.174
+
+pub const KW_PER_HP : Double = 0.7456998715822702
+
+pub const METER_PER_FT : Double = 0.3048
+
+pub const PSI_PER_FT : Double = 0.43333333333333335
+
+pub const WATER_GAMMA_LB_FT3 : Double = 62.4
+
+pub const WATER_VISCOSITY_FT2S : Double = 0.000011
+
+pub fn benchmark_hanoi_inp() -> String
+
+pub fn benchmark_net1_inp() -> String
+
+pub fn benchmark_prv_darcy_inp() -> String
+
+pub fn benchmark_three_reservoir_inp() -> String
+
+pub fn benchmark_two_loop_inp() -> String
+
+pub fn cfs_to_flow(Double, FlowUnit) -> Double
+
+pub fn colebrook_white(Double, Double) -> Double
+
+pub fn compare_snapshots(HydraulicSnapshot, HydraulicSnapshot, Double, Double) -> Result[SnapshotDiff, EpanetError]
+
+pub fn compute_audit_certificate(Network, Array[NodeResult], Array[LinkResult], SolveOverrides) -> AuditCertificate
+
+pub fn darcy_friction_factor(Double, Double) -> Double
+
+pub fn diameter_to_ft(Double, FlowUnit) -> Double
+
+pub fn dw_roughness_to_ft(Double, FlowUnit) -> Double
+
+pub fn emitter_coeff_to_internal(Double, FlowUnit, Double, Double) -> Double
+
+pub fn eval_minor_loss_valve(Double, Double, Double) -> LinkHeadlossEval
+
+pub fn eval_pipe_headloss(Double, Double, Double, Double, Double, HeadlossFormula, FlowUnit, Double) -> LinkHeadlossEval
+
+pub fn eval_pump_headloss(Double, FittedPumpCurve, Double, Double) -> LinkHeadlossEval
+
+pub fn fit_pump_curve(PumpSpec, Array[Curve], FlowUnit) -> Result[FittedPumpCurve, EpanetError]
+
+pub fn flow_to_cfs(Double, FlowUnit) -> Double
+
+pub fn ft_to_diameter(Double, FlowUnit) -> Double
+
+pub fn ft_to_length(Double, FlowUnit) -> Double
+
+pub fn head_ft_to_pressure(Double, FlowUnit, Double) -> Double
+
+pub fn hydraulic_power_kw(Double, Double, Double, Double) -> Double
+
+pub fn length_to_ft(Double, FlowUnit) -> Double
+
+pub fn load_benchmark(String) -> Result[Network, EpanetError]
+
+pub fn pressure_to_head_ft(Double, FlowUnit, Double) -> Double
+
+pub fn pump_power_to_ftlbfs(Double, FlowUnit) -> Double
+
+pub fn pump_shutoff_head_ft(FittedPumpCurve, Double) -> Double
+
+pub fn render_hydraulic_svg(Network, HydraulicSnapshot, width? : Int32, height? : Int32) -> String
+
+pub fn solve_linear_system(Int32, Array[Double], Array[Double], Int32) -> Result[Array[Double], EpanetError]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct AuditCertificate {
+  certified : Bool
+  max_mass_imbalance : Double
+  max_mass_imbalance_node : String
+  max_headloss_residual : Double
+  max_headloss_residual_link : String
+  total_supply : Double
+  total_demand : Double
+  net_system_balance : Double
+  min_pressure : Double
+  min_pressure_node : String
+  max_pressure : Double
+  max_pressure_node : String
+  max_velocity : Double
+  max_velocity_link : String
+  negative_pressure_nodes : Array[String]
+  closed_links : Array[String]
+  active_valves : Array[String]
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum ControlAction {
+  SetStatus(LinkStatus)
+  SetSetting(Double)
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum ControlCondition {
+  NodeBelow(String, Double)
+  NodeAbove(String, Double)
+  AtTime(Int32)
+  AtClockTime(Int32)
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Curve {
+  id : String
+  points : Array[CurvePoint]
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct CurvePoint {
+  x : Double
+  y : Double
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum EpanetError {
+  ParseError(Int32, String, String)
+  ValidationError(String, String)
+  DisconnectedNetwork(Array[String])
+  SingularMatrix(Int32, String)
+  ConvergenceFailure(Int32, Double)
+  UnknownElement(String)
+  IncompatibleSnapshots(String)
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct EpsResult {
+  units : FlowUnit
+  snapshots : Array[HydraulicSnapshot]
+  summary : EpsSummary
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct EpsSummary {
+  step_count : Int32
+  all_converged : Bool
+  all_certified : Bool
+  min_pressure : Double
+  min_pressure_node : String
+  min_pressure_time_sec : Int32
+  max_pressure : Double
+  max_pressure_node : String
+  max_velocity : Double
+  max_velocity_link : String
+  total_pump_energy_kwh : Double
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct FireFlowEntry {
+  node_id : String
+  baseline_pressure : Double
+  pressure_at_required_flow : Double
+  min_system_pressure_at_required : Double
+  limiting_node_at_required : String
+  meets_requirement : Bool
+  available_fire_flow : Double
+  limiting_node_at_available : String
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct FireFlowReport {
+  units : FlowUnit
+  required_fire_flow : Double
+  min_residual_pressure : Double
+  all_passed : Bool
+  entries : Array[FireFlowEntry]
+}
+
+pub(all) enum FittedPumpCurve {
+  ConstPower(Double)
+  PowerLaw(Double, Double, Double)
+  Piecewise(Array[(Double, Double)])
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum FlowUnit {
+  CFS
+  GPM
+  MGD
+  IMGD
+  AFD
+  LPS
+  LPM
+  MLD
+  CMH
+  CMD
+}
+pub fn FlowUnit::is_si(Self) -> Bool
+pub fn FlowUnit::per_cfs(Self) -> Double
+pub fn FlowUnit::to_inp_name(Self) -> String
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum HeadlossFormula {
+  HazenWilliams
+  DarcyWeisbach
+  ChezyManning
+}
+pub fn HeadlossFormula::to_inp_name(Self) -> String
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct HydraulicSnapshot {
+  time_sec : Int32
+  converged : Bool
+  iterations : Int32
+  relative_flow_change : Double
+  units : FlowUnit
+  headloss_formula : HeadlossFormula
+  nodes : Array[NodeResult]
+  links : Array[LinkResult]
+  audit : AuditCertificate
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Junction {
+  id : String
+  elevation : Double
+  base_demand : Double
+  pattern_id : String?
+  emitter_coeff : Double
+  initial_quality : Double
+  x : Double?
+  y : Double?
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct LinkDiffEntry {
+  id : String
+  flow_delta : Double
+  velocity_delta : Double
+  headloss_delta : Double
+  status_changed : Bool
+}
+
+pub(all) struct LinkHeadlossEval {
+  headloss_ft : Double
+  derivative_ft_per_cfs : Double
+  friction_factor : Double
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum LinkKind {
+  PipeLink
+  PumpLink
+  ValveLink
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct LinkResult {
+  id : String
+  kind : LinkKind
+  node1 : String
+  node2 : String
+  flow : Double
+  velocity : Double
+  unit_headloss : Double
+  headloss : Double
+  friction_factor : Double
+  status : LinkStatus
+  power_kw : Double
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum LinkStatus {
+  Open
+  Closed
+  Active
+}
+pub fn LinkStatus::to_inp_name(Self) -> String
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct N1ContingencyReport {
+  units : FlowUnit
+  baseline_min_pressure : Double
+  min_pressure_threshold : Double
+  critical_pipe_count : Int32
+  isolation_pipe_count : Int32
+  entries : Array[N1OutageEntry]
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct N1OutageEntry {
+  closed_pipe_id : String
+  isolated_demand_nodes : Array[String]
+  solved : Bool
+  min_pressure : Double
+  min_pressure_node : String
+  pressure_drop_from_baseline : Double
+  max_velocity : Double
+  violates_min_pressure : Bool
+  criticality_rank : Int32
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Network {
+  title : Array[String]
+  junctions : Array[Junction]
+  reservoirs : Array[Reservoir]
+  tanks : Array[Tank]
+  pipes : Array[Pipe]
+  pumps : Array[Pump]
+  valves : Array[Valve]
+  patterns : Array[TimePattern]
+  curves : Array[Curve]
+  controls : Array[SimpleControl]
+  options : SimulationOptions
+}
+pub fn Network::empty() -> Self
+pub fn Network::from_inp(String) -> Result[Self, EpanetError]
+pub fn Network::pattern_multiplier_at(Self, String?, Int32) -> Double
+pub fn Network::run_fire_flow_analysis(Self, Double, Double, target_nodes? : Array[String], max_search_flow? : Double) -> Result[FireFlowReport, EpanetError]
+pub fn Network::run_n1_contingency(Self, Double) -> Result[N1ContingencyReport, EpanetError]
+pub fn Network::solve_eps(Self) -> Result[EpsResult, EpanetError]
+pub fn Network::solve_steady_state(Self) -> Result[HydraulicSnapshot, EpanetError]
+pub fn Network::solve_water_quality(Self, EpsResult, mode_override? : QualityMode) -> Result[QualityResult, EpanetError]
+pub fn Network::solve_with_overrides(Self, SolveOverrides) -> Result[HydraulicSnapshot, EpanetError]
+pub fn Network::to_inp(Self) -> String
+pub fn Network::validate(Self) -> Result[Unit, EpanetError]
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct NodeDiffEntry {
+  id : String
+  head_delta : Double
+  pressure_delta : Double
+  demand_delta : Double
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum NodeKind {
+  JunctionNode
+  ReservoirNode
+  TankNode
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct NodeResult {
+  id : String
+  kind : NodeKind
+  elevation : Double
+  demand : Double
+  emitter_flow : Double
+  head : Double
+  pressure : Double
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Pipe {
+  id : String
+  node1 : String
+  node2 : String
+  length : Double
+  diameter : Double
+  roughness : Double
+  minor_loss : Double
+  initial_status : LinkStatus
+  has_check_valve : Bool
+  bulk_coeff : Double?
+  wall_coeff : Double?
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Pump {
+  id : String
+  node1 : String
+  node2 : String
+  spec : PumpSpec
+  speed : Double
+  speed_pattern_id : String?
+  initial_status : LinkStatus
+  efficiency : Double
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum PumpSpec {
+  Power(Double)
+  HeadCurve(String)
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum QualityMode {
+  None
+  Chemical(String)
+  Age
+  Trace(String)
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct QualityResult {
+  mode : QualityMode
+  snapshots : Array[QualitySnapshot]
+  min_node_value : Double
+  max_node_value : Double
+  final_node_values : Array[(String, Double)]
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct QualitySnapshot {
+  time_sec : Int32
+  node_values : Array[(String, Double)]
+  link_avg_values : Array[(String, Double)]
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Reservoir {
+  id : String
+  head : Double
+  head_pattern_id : String?
+  initial_quality : Double
+  x : Double?
+  y : Double?
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct SimpleControl {
+  link_id : String
+  action : ControlAction
+  condition : ControlCondition
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct SimulationOptions {
+  units : FlowUnit
+  headloss : HeadlossFormula
+  specific_gravity : Double
+  viscosity : Double
+  trials : Int32
+  accuracy : Double
+  demand_multiplier : Double
+  emitter_exponent : Double
+  default_pattern : String?
+  duration_sec : Int32
+  hydraulic_timestep_sec : Int32
+  quality_timestep_sec : Int32
+  pattern_timestep_sec : Int32
+  pattern_start_sec : Int32
+  report_timestep_sec : Int32
+  report_start_sec : Int32
+  start_clocktime_sec : Int32
+  quality_mode : QualityMode
+  global_bulk_coeff : Double
+  global_wall_coeff : Double
+  pump_efficiency : Double
+}
+pub fn SimulationOptions::default() -> Self
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct SnapshotDiff {
+  within_tolerance : Bool
+  head_tolerance : Double
+  flow_tolerance : Double
+  max_abs_head_delta : Double
+  max_abs_pressure_delta : Double
+  max_abs_flow_delta : Double
+  status_change_count : Int32
+  node_diffs : Array[NodeDiffEntry]
+  link_diffs : Array[LinkDiffEntry]
+}
+
+pub(all) struct SolveOverrides {
+  time_sec : Int32
+  tank_heads_ft : Map[String, Double]
+  reservoir_head_mult : Map[String, Double]
+  demand_mult_by_node : Map[String, Double]
+  link_status_override : Map[String, LinkStatus]
+  link_setting_override : Map[String, Double]
+  pump_speed_mult : Map[String, Double]
+  extra_demand_user : Map[String, Double]
+}
+pub fn SolveOverrides::none() -> Self
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Tank {
+  id : String
+  elevation : Double
+  init_level : Double
+  min_level : Double
+  max_level : Double
+  diameter : Double
+  min_volume : Double
+  can_overflow : Bool
+  initial_quality : Double
+  x : Double?
+  y : Double?
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct TimePattern {
+  id : String
+  multipliers : Array[Double]
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct Valve {
+  id : String
+  node1 : String
+  node2 : String
+  diameter : Double
+  valve_type : ValveType
+  setting : Double
+  minor_loss : Double
+  initial_status : LinkStatus
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum ValveType {
+  PRV
+  PSV
+  PBV
+  FCV
+  TCV
+}
+pub fn ValveType::to_inp_name(Self) -> String
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,42 @@
+[TITLE]
+Multi-Zone Darcy-Weisbach Network with PRV, FCV, and Check Valve
+
+[JUNCTIONS]
+;ID     Elev(m)  Demand(LPS)
+J1      20.0     15.0
+J2      15.0     25.0
+J3      10.0     30.0
+J4      10.0     20.0
+J5      12.0     10.0
+
+[RESERVOIRS]
+;ID     Head(m)
+R1      100.0
+
+[PIPES]
+;ID     N1   N2   Len(m)  Diam(mm)  Eps(mm)  Minor  Status
+P1      R1   J1   600.0   250.0     0.15     0.5    Open
+P2      J2   J3   500.0   200.0     0.15     0.0    Open
+P3      J3   J4   400.0   150.0     0.15     0.0    Open
+P4      J2   J4   450.0   150.0     0.15     0.0    Open
+P5      J4   J5   300.0   150.0     0.15     0.0    CV
+
+[VALVES]
+;ID     N1   N2   Diam(mm)  Type  Setting  Minor
+V_PRV   J1   J2   200.0     PRV   40.0     0.2
+
+[OPTIONS]
+Units     LPS
+Headloss  D-W
+Trials    100
+Accuracy  0.0000001
+
+[COORDINATES]
+R1      0.0     100.0
+J1      100.0   100.0
+J2      200.0   100.0
+J3      300.0   150.0
+J4      300.0   50.0
+J5      400.0   50.0
+
+[END]
