@@ -39,6 +39,25 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
       ValidationError("INVALID_TIMESTEP", "hydraulic_timestep_sec must be > 0"),
     )
   }
+  if self.options.demand_model == PDA {
+    if !self.options.minimum_pressure.is_finite() ||
+      !self.options.required_pressure.is_finite() ||
+      self.options.required_pressure <= self.options.minimum_pressure {
+      return Err(
+        ValidationError(
+          "INVALID_PDA_PRESSURE", "PDA requires required_pressure > minimum_pressure",
+        ),
+      )
+    }
+    if self.options.pressure_exponent <= 0.0 ||
+      !self.options.pressure_exponent.is_finite() {
+      return Err(
+        ValidationError(
+          "INVALID_PDA_EXPONENT", "PDA pressure_exponent must be finite and > 0",
+        ),
+      )
+    }
+  }
 
   // Unique node IDs
   let node_ids : Map[String, NodeKind] = Map([])
@@ -135,6 +154,52 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
       return Err(
         ValidationError("UNKNOWN_PATTERN", "unknown default pattern: " + dp),
       )
+    }
+  }
+  if self.options.energy_price_pattern is Some(ep) {
+    if !pattern_ids.contains(ep) {
+      return Err(
+        ValidationError(
+          "UNKNOWN_PATTERN",
+          "unknown global energy price pattern: " + ep,
+        ),
+      )
+    }
+  }
+  // Validate tank volume curves
+  for t in self.tanks {
+    if t.volume_curve_id is Some(cid) {
+      match curve_map.get(cid) {
+        None =>
+          return Err(
+            ValidationError(
+              "UNKNOWN_CURVE",
+              "tank " + t.id + " references unknown volume curve: " + cid,
+            ),
+          )
+        Some(c) => {
+          if c.points.length() < 2 {
+            return Err(
+              ValidationError(
+                "INVALID_VOLUME_CURVE",
+                "tank volume curve requires at least 2 points: " + cid,
+              ),
+            )
+          }
+          for k in 1..<c.points.length() {
+            if c.points[k].x <= c.points[k - 1].x ||
+              c.points[k].y <= c.points[k - 1].y {
+              return Err(
+                ValidationError(
+                  "INVALID_VOLUME_CURVE",
+                  "tank volume curve level and volume must strictly increase: " +
+                  cid,
+                ),
+              )
+            }
+          }
+        }
+      }
     }
   }
   for j in self.junctions {
@@ -322,7 +387,88 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
         ValidationError("INVALID_VALVE", "invalid parameters on valve: " + v.id),
       )
     }
+    if v.valve_type == GPV {
+      match v.curve_id {
+        None =>
+          return Err(
+            ValidationError(
+              "MISSING_GPV_CURVE",
+              "GPV valve missing headloss curve: " + v.id,
+            ),
+          )
+        Some(cid) =>
+          match curve_map.get(cid) {
+            None =>
+              return Err(
+                ValidationError(
+                  "UNKNOWN_CURVE",
+                  "GPV valve " + v.id + " references unknown curve: " + cid,
+                ),
+              )
+            Some(c) =>
+              for k in 1..<c.points.length() {
+                if c.points[k].x <= c.points[k - 1].x ||
+                  c.points[k].y < c.points[k - 1].y {
+                  return Err(
+                    ValidationError(
+                      "INVALID_GPV_CURVE",
+                      "GPV headloss curve must have strictly increasing flow and non-decreasing headloss: " +
+                      cid,
+                    ),
+                  )
+                }
+              }
+          }
+      }
+    }
     link_ids[v.id] = ValveLink
+  }
+
+  // Validate operational [RULES] references
+  for r in self.rules {
+    for cl in r.clauses {
+      match cl.obj {
+        NodeObj(nid) =>
+          if !node_ids.contains(nid) {
+            return Err(
+              ValidationError(
+                "UNKNOWN_RULE_NODE",
+                "rule " + r.id + " references unknown node: " + nid,
+              ),
+            )
+          }
+        LinkObj(lid) =>
+          if !link_ids.contains(lid) {
+            return Err(
+              ValidationError(
+                "UNKNOWN_RULE_LINK",
+                "rule " + r.id + " references unknown link: " + lid,
+              ),
+            )
+          }
+        SystemObj => ()
+      }
+    }
+    for act in r.then_actions {
+      if !link_ids.contains(act.link_id) {
+        return Err(
+          ValidationError(
+            "UNKNOWN_RULE_LINK",
+            "rule " + r.id + " THEN references unknown link: " + act.link_id,
+          ),
+        )
+      }
+    }
+    for act in r.else_actions {
+      if !link_ids.contains(act.link_id) {
+        return Err(
+          ValidationError(
+            "UNKNOWN_RULE_LINK",
+            "rule " + r.id + " ELSE references unknown link: " + act.link_id,
+          ),
+        )
+      }
+    }
   }
 
   // Validate control references

@@ -46,9 +46,14 @@ pub fn Network::to_inp(self : Network) -> String {
   }
 
   sb.write_string(
-    "\n[TANKS]\n;ID\tElevation\tInitLevel\tMinLevel\tMaxLevel\tDiameter\tMinVol\n",
+    "\n[TANKS]\n;ID\tElevation\tInitLevel\tMinLevel\tMaxLevel\tDiameter\tMinVol\tVolCurve\n",
   )
   for t in self.tanks {
+    let vc = match t.volume_curve_id {
+      Some(cid) => cid
+      None => "*"
+    }
+    let ovf = if t.can_overflow { "\tYES" } else { "" }
     sb.write_string(
       t.id +
       "\t" +
@@ -63,6 +68,9 @@ pub fn Network::to_inp(self : Network) -> String {
       t.diameter.to_string() +
       "\t" +
       t.min_volume.to_string() +
+      "\t" +
+      vc +
+      ovf +
       "\n",
     )
   }
@@ -119,6 +127,10 @@ pub fn Network::to_inp(self : Network) -> String {
       "\n[VALVES]\n;ID\tNode1\tNode2\tDiameter\tType\tSetting\tMinorLoss\n",
     )
     for v in self.valves {
+      let set_str = match (v.valve_type, v.curve_id) {
+        (GPV, Some(cid)) => cid
+        _ => v.setting.to_string()
+      }
       sb.write_string(
         v.id +
         "\t" +
@@ -130,7 +142,7 @@ pub fn Network::to_inp(self : Network) -> String {
         "\t" +
         v.valve_type.to_inp_name() +
         "\t" +
-        v.setting.to_string() +
+        set_str +
         "\t" +
         v.minor_loss.to_string() +
         "\n",
@@ -202,6 +214,65 @@ pub fn Network::to_inp(self : Network) -> String {
         AtTime(t) => sb.write_string(" AT TIME " + format_hms(t) + "\n")
         AtClockTime(t) =>
           sb.write_string(" AT CLOCKTIME " + format_hms(t) + "\n")
+      }
+    }
+  }
+
+  if self.rules.length() > 0 {
+    sb.write_string("\n[RULES]\n")
+    for r in self.rules {
+      sb.write_string("RULE " + r.id + "\n")
+      for i in 0..<r.clauses.length() {
+        sb.write_string(format_rule_clause(r.clauses[i], i == 0) + "\n")
+      }
+      for i in 0..<r.then_actions.length() {
+        let pfx = if i == 0 { "THEN " } else { "AND " }
+        sb.write_string(format_rule_action(r.then_actions[i], pfx) + "\n")
+      }
+      for i in 0..<r.else_actions.length() {
+        let pfx = if i == 0 { "ELSE " } else { "AND " }
+        sb.write_string(format_rule_action(r.else_actions[i], pfx) + "\n")
+      }
+      if r.priority != 0.0 {
+        sb.write_string("PRIORITY " + r.priority.to_string() + "\n")
+      }
+      sb.write_string("\n")
+    }
+  }
+
+  let has_energy = self.options.pump_efficiency != 0.75 ||
+    self.options.global_energy_price != 0.0 ||
+    self.options.energy_price_pattern is Some(_) ||
+    self.options.demand_charge != 0.0 ||
+    self.pumps
+    .iter()
+    .any(fn(p) { p.energy_price is Some(_) || p.energy_pattern_id is Some(_) })
+  if has_energy {
+    sb.write_string("\n[ENERGY]\n")
+    sb.write_string(
+      "GLOBAL EFFICIENCY\t" +
+      (self.options.pump_efficiency * 100.0).to_string() +
+      "\n",
+    )
+    if self.options.global_energy_price != 0.0 {
+      sb.write_string(
+        "GLOBAL PRICE\t" + self.options.global_energy_price.to_string() + "\n",
+      )
+    }
+    if self.options.energy_price_pattern is Some(ep) {
+      sb.write_string("GLOBAL PATTERN\t" + ep + "\n")
+    }
+    if self.options.demand_charge != 0.0 {
+      sb.write_string(
+        "DEMAND CHARGE\t" + self.options.demand_charge.to_string() + "\n",
+      )
+    }
+    for p in self.pumps {
+      if p.energy_price is Some(pr) {
+        sb.write_string("PUMP\t" + p.id + "\tPRICE\t" + pr.to_string() + "\n")
+      }
+      if p.energy_pattern_id is Some(pid) {
+        sb.write_string("PUMP\t" + p.id + "\tPATTERN\t" + pid + "\n")
       }
     }
   }
@@ -279,6 +350,18 @@ pub fn Network::to_inp(self : Network) -> String {
   sb.write_string("\n[OPTIONS]\n")
   sb.write_string("Units\t" + self.options.units.to_inp_name() + "\n")
   sb.write_string("Headloss\t" + self.options.headloss.to_inp_name() + "\n")
+  if self.options.demand_model == PDA {
+    sb.write_string("Demand Model\tPDA\n")
+    sb.write_string(
+      "Minimum Pressure\t" + self.options.minimum_pressure.to_string() + "\n",
+    )
+    sb.write_string(
+      "Required Pressure\t" + self.options.required_pressure.to_string() + "\n",
+    )
+    sb.write_string(
+      "Pressure Exponent\t" + self.options.pressure_exponent.to_string() + "\n",
+    )
+  }
   sb.write_string(
     "Specific Gravity\t" + self.options.specific_gravity.to_string() + "\n",
   )

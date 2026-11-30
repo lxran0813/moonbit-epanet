@@ -292,8 +292,172 @@ fn parse_valve_type(
     "PBV" => PBV
     "FCV" => FCV
     "TCV" => TCV
+    "GPV" => GPV
     _ => raise Bad(line, section, "unsupported valve type: " + tok)
   }
+}
+
+///|
+fn parse_rule_comp(
+  toks : Array[String],
+  pos : Int32,
+  line : Int32,
+) -> (RuleComp, Int32) raise ParseFault {
+  if pos >= toks.length() {
+    raise Bad(line, "RULES", "missing comparison operator in rule premise")
+  }
+  let k = ascii_upper(toks[pos])
+  if k == "IS" {
+    if pos + 1 < toks.length() && ascii_upper(toks[pos + 1]) == "NOT" {
+      (Ne, pos + 2)
+    } else {
+      (Eq, pos + 1)
+    }
+  } else if k == "=" {
+    (Eq, pos + 1)
+  } else if k == "<>" || k == "!=" {
+    (Ne, pos + 1)
+  } else if k == "<" || k == "BELOW" {
+    (Lt, pos + 1)
+  } else if k == "<=" {
+    (Le, pos + 1)
+  } else if k == ">" || k == "ABOVE" {
+    (Gt, pos + 1)
+  } else if k == ">=" {
+    (Ge, pos + 1)
+  } else {
+    raise Bad(
+      line,
+      "RULES",
+      "unsupported rule comparison operator: " + toks[pos],
+    )
+  }
+}
+
+///|
+fn parse_rule_clause(
+  toks : Array[String],
+  is_or : Bool,
+  line : Int32,
+) -> RuleClause raise ParseFault {
+  // Forms:
+  //   IF/AND/OR SYSTEM <TIME|CLOCKTIME|DEMAND> <comp> <val...>
+  //   IF/AND/OR NODE|JUNCTION|TANK|RESERVOIR <id> <LEVEL|HEAD|PRESSURE|DEMAND> <comp> <val>
+  //   IF/AND/OR LINK|PIPE|PUMP|VALVE <id> <STATUS|FLOW|SETTING> <comp> <val>
+  if toks.length() < 4 {
+    raise Bad(line, "RULES", "incomplete rule premise clause")
+  }
+  let obj_kw = ascii_upper(toks[1])
+  let (obj, attr_pos) = if obj_kw == "SYSTEM" {
+    (SystemObj, 2)
+  } else if obj_kw == "NODE" ||
+    obj_kw == "JUNCTION" ||
+    obj_kw == "TANK" ||
+    obj_kw == "RESERVOIR" {
+    if toks.length() < 5 {
+      raise Bad(line, "RULES", "incomplete node premise clause")
+    }
+    (NodeObj(toks[2]), 3)
+  } else if obj_kw == "LINK" ||
+    obj_kw == "PIPE" ||
+    obj_kw == "PUMP" ||
+    obj_kw == "VALVE" {
+    if toks.length() < 5 {
+      raise Bad(line, "RULES", "incomplete link premise clause")
+    }
+    (LinkObj(toks[2]), 3)
+  } else {
+    raise Bad(line, "RULES", "unknown rule object keyword: " + toks[1])
+  }
+  let attr = match ascii_upper(toks[attr_pos]) {
+    "LEVEL" => AttrLevel
+    "HEAD" => AttrHead
+    "PRESSURE" => AttrPressure
+    "DEMAND" => AttrDemand
+    "STATUS" => AttrStatus
+    "FLOW" => AttrFlow
+    "SETTING" => AttrSetting
+    "TIME" => AttrTime
+    "CLOCKTIME" => AttrClockTime
+    _ => raise Bad(line, "RULES", "unknown rule attribute: " + toks[attr_pos])
+  }
+  let (comp, val_pos) = parse_rule_comp(toks, attr_pos + 1, line)
+  if val_pos >= toks.length() {
+    raise Bad(line, "RULES", "missing comparison value in rule premise")
+  }
+  let value = match attr {
+    AttrStatus =>
+      match ascii_upper(toks[val_pos]) {
+        "OPEN" => StatusVal(Open)
+        "CLOSED" => StatusVal(Closed)
+        "ACTIVE" => StatusVal(Active)
+        _ =>
+          raise Bad(
+            line,
+            "RULES",
+            "invalid link status in rule: " + toks[val_pos],
+          )
+      }
+    AttrTime =>
+      TimeVal(
+        parse_epanet_time_sec(toks, val_pos, line, "RULES", "TIME", false),
+      )
+    AttrClockTime =>
+      TimeVal(
+        parse_epanet_time_sec(toks, val_pos, line, "RULES", "CLOCKTIME", true),
+      )
+    _ => NumVal(parse_f64_strict(toks[val_pos], line, "RULES", "rule_value"))
+  }
+  { is_or, obj, attr, comp, value, }
+}
+
+///|
+fn parse_rule_action(
+  toks : Array[String],
+  line : Int32,
+) -> RuleAction raise ParseFault {
+  // Forms: THEN/ELSE/AND LINK|PIPE|PUMP|VALVE <id> STATUS|SETTING IS|= <val>
+  if toks.length() < 6 {
+    raise Bad(line, "RULES", "incomplete rule action clause")
+  }
+  let obj_kw = ascii_upper(toks[1])
+  if obj_kw != "LINK" &&
+    obj_kw != "PIPE" &&
+    obj_kw != "PUMP" &&
+    obj_kw != "VALVE" {
+    raise Bad(
+      line,
+      "RULES",
+      "rule action target must be LINK/PIPE/PUMP/VALVE: " + toks[1],
+    )
+  }
+  let link_id = toks[2]
+  let attr_kw = ascii_upper(toks[3])
+  let val_idx = if ascii_upper(toks[4]) == "IS" || toks[4] == "=" {
+    5
+  } else {
+    4
+  }
+  if val_idx >= toks.length() {
+    raise Bad(line, "RULES", "missing value in rule action")
+  }
+  let action = if attr_kw == "STATUS" {
+    match ascii_upper(toks[val_idx]) {
+      "OPEN" => SetStatus(Open)
+      "CLOSED" => SetStatus(Closed)
+      "ACTIVE" => SetStatus(Active)
+      _ => raise Bad(line, "RULES", "invalid action status: " + toks[val_idx])
+    }
+  } else if attr_kw == "SETTING" {
+    SetSetting(parse_f64_strict(toks[val_idx], line, "RULES", "action_setting"))
+  } else {
+    raise Bad(
+      line,
+      "RULES",
+      "rule action attribute must be STATUS or SETTING: " + toks[3],
+    )
+  }
+  { link_id, action, }
 }
 
 ///|
@@ -339,6 +503,9 @@ fn parse_inp_inner(
   let patterns : Array[TimePattern] = []
   let curves : Array[Curve] = []
   let controls : Array[SimpleControl] = []
+  let rules : Array[OperationalRule] = []
+  let mut cur_rule : OperationalRule? = None
+  let mut rule_phase = 0 // 0=none, 1=premise, 2=then, 3=else
   let mut opts = SimulationOptions::default()
 
   // Deferred updates applied after all elements are read
@@ -348,6 +515,9 @@ fn parse_inp_inner(
   let coords : Array[(String, Double, Double)] = []
   let pipe_bulk_overrides : Array[(String, Double, Int32)] = []
   let pipe_wall_overrides : Array[(String, Double, Int32)] = []
+  let pump_eff_overrides : Array[(String, Double, Int32)] = []
+  let pump_price_overrides : Array[(String, Double, Int32)] = []
+  let pump_pat_overrides : Array[(String, String, Int32)] = []
   let extra_demands : Array[(String, Double, String?, Int32)] = []
   let demand_reset_seen : Map[String, Bool] = Map([])
 
@@ -437,6 +607,11 @@ fn parse_inp_inner(
         } else {
           0.0
         }
+        let vol_curve = if toks.length() >= 8 && toks[7] != "*" {
+          Some(toks[7])
+        } else {
+          None
+        }
         let can_overflow = if toks.length() >= 9 {
           ascii_upper(toks[8]) == "YES"
         } else {
@@ -450,6 +625,7 @@ fn parse_inp_inner(
           max_level: max_lvl,
           diameter: diam,
           min_volume: min_vol,
+          volume_curve_id: vol_curve,
           can_overflow,
           initial_quality: 0.0,
           x: None,
@@ -544,6 +720,8 @@ fn parse_inp_inner(
               speed_pattern_id: speed_pat,
               initial_status: Open,
               efficiency: opts.pump_efficiency,
+              energy_price: None,
+              energy_pattern_id: None,
             })
           None =>
             raise Bad(
@@ -562,7 +740,10 @@ fn parse_inp_inner(
         let node2 = toks[2]
         let diameter = parse_f64_strict(toks[3], line_no, section, "diameter")
         let vtype = parse_valve_type(toks[4], line_no, section)
-        let setting = parse_f64_strict(toks[5], line_no, section, "setting")
+        let (setting, curve_id) = match vtype {
+          GPV => (0.0, Some(toks[5]))
+          _ => (parse_f64_strict(toks[5], line_no, section, "setting"), None)
+        }
         let minor_loss = if toks.length() >= 7 {
           parse_f64_strict(toks[6], line_no, section, "minor_loss")
         } else {
@@ -575,6 +756,7 @@ fn parse_inp_inner(
           diameter,
           valve_type: vtype,
           setting,
+          curve_id,
           minor_loss,
           initial_status: Active,
         })
@@ -728,21 +910,54 @@ fn parse_inp_inner(
           pipe_wall_overrides.push((toks[1], v, line_no))
         }
       }
-      "ENERGY" =>
-        if toks.length() >= 3 &&
-          ascii_upper(toks[0]) == "GLOBAL" &&
-          ascii_upper(toks[1]) == "EFFICIENCY" {
-          let eff_pct = parse_f64_strict(
-            toks[2],
-            line_no,
-            section,
-            "GLOBAL EFFICIENCY",
-          )
-          if eff_pct <= 0.0 || eff_pct > 100.0 {
-            raise Bad(line_no, section, "pump efficiency must be in (0, 100]")
+      "ENERGY" => {
+        let k0 = ascii_upper(toks[0])
+        if k0 == "GLOBAL" && toks.length() >= 3 {
+          let k1 = ascii_upper(toks[1])
+          if k1 == "EFFICIENCY" {
+            let eff_pct = parse_f64_strict(
+              toks[2],
+              line_no,
+              section,
+              "GLOBAL EFFICIENCY",
+            )
+            if eff_pct <= 0.0 || eff_pct > 100.0 {
+              raise Bad(line_no, section, "pump efficiency must be in (0, 100]")
+            }
+            opts = { ..opts, pump_efficiency: eff_pct / 100.0, }
+          } else if k1 == "PRICE" {
+            let pr = parse_f64_strict(toks[2], line_no, section, "GLOBAL PRICE")
+            opts = { ..opts, global_energy_price: pr, }
+          } else if k1 == "PATTERN" {
+            opts = { ..opts, energy_price_pattern: Some(toks[2]), }
           }
-          opts = { ..opts, pump_efficiency: eff_pct / 100.0, }
+        } else if k0 == "DEMAND" &&
+          toks.length() >= 3 &&
+          ascii_upper(toks[1]) == "CHARGE" {
+          let dc = parse_f64_strict(toks[2], line_no, section, "DEMAND CHARGE")
+          opts = { ..opts, demand_charge: dc, }
+        } else if k0 == "PUMP" && toks.length() >= 4 {
+          let pid = toks[1]
+          let param = ascii_upper(toks[2])
+          if param == "EFFICIENCY" {
+            let eff_pct = parse_f64_strict(
+              toks[3],
+              line_no,
+              section,
+              "PUMP EFFICIENCY",
+            )
+            if eff_pct <= 0.0 || eff_pct > 100.0 {
+              raise Bad(line_no, section, "pump efficiency must be in (0, 100]")
+            }
+            pump_eff_overrides.push((pid, eff_pct / 100.0, line_no))
+          } else if param == "PRICE" {
+            let pr = parse_f64_strict(toks[3], line_no, section, "PUMP PRICE")
+            pump_price_overrides.push((pid, pr, line_no))
+          } else if param == "PATTERN" {
+            pump_pat_overrides.push((pid, toks[3], line_no))
+          }
         }
+      }
       "TIMES" => {
         if toks.length() < 2 {
           continue
@@ -864,9 +1079,103 @@ fn parse_inp_inner(
                   let ee = parse_f64_strict(toks[2], line_no, section, pair)
                   opts = { ..opts, emitter_exponent: ee, }
                 }
+                "DEMAND MODEL" => {
+                  let dm_tok = ascii_upper(toks[2])
+                  if dm_tok == "DDA" {
+                    opts = { ..opts, demand_model: DDA, }
+                  } else if dm_tok == "PDA" {
+                    opts = { ..opts, demand_model: PDA, }
+                  } else {
+                    raise Bad(
+                      line_no,
+                      section,
+                      "unsupported DEMAND MODEL: " + toks[2],
+                    )
+                  }
+                }
+                "MINIMUM PRESSURE" => {
+                  let mp = parse_f64_strict(toks[2], line_no, section, pair)
+                  opts = { ..opts, minimum_pressure: mp, }
+                }
+                "REQUIRED PRESSURE" => {
+                  let rp = parse_f64_strict(toks[2], line_no, section, pair)
+                  opts = { ..opts, required_pressure: rp, }
+                }
+                "PRESSURE EXPONENT" => {
+                  let pe = parse_f64_strict(toks[2], line_no, section, pair)
+                  opts = { ..opts, pressure_exponent: pe, }
+                }
                 _ => ()
               }
             }
+        }
+      }
+      "RULES" => {
+        let kw = ascii_upper(toks[0])
+        if kw == "RULE" {
+          if cur_rule is Some(prev) {
+            rules.push(prev)
+          }
+          if toks.length() < 2 {
+            raise Bad(line_no, section, "RULE header requires rule ID")
+          }
+          cur_rule = Some({
+            id: toks[1],
+            clauses: [],
+            then_actions: [],
+            else_actions: [],
+            priority: 0.0,
+          })
+          rule_phase = 1
+        } else {
+          match cur_rule {
+            None =>
+              raise Bad(line_no, section, "rule statement outside RULE block")
+            Some(r) =>
+              if kw == "IF" {
+                r.clauses.push(parse_rule_clause(toks, false, line_no))
+                rule_phase = 1
+              } else if kw == "OR" {
+                if rule_phase != 1 {
+                  raise Bad(
+                    line_no, section, "OR clause only valid inside IF premise",
+                  )
+                }
+                r.clauses.push(parse_rule_clause(toks, true, line_no))
+              } else if kw == "THEN" {
+                r.then_actions.push(parse_rule_action(toks, line_no))
+                rule_phase = 2
+              } else if kw == "ELSE" {
+                r.else_actions.push(parse_rule_action(toks, line_no))
+                rule_phase = 3
+              } else if kw == "AND" {
+                if rule_phase == 1 {
+                  r.clauses.push(parse_rule_clause(toks, false, line_no))
+                } else if rule_phase == 2 {
+                  r.then_actions.push(parse_rule_action(toks, line_no))
+                } else if rule_phase == 3 {
+                  r.else_actions.push(parse_rule_action(toks, line_no))
+                } else {
+                  raise Bad(
+                    line_no, section, "unexpected AND inside RULE block",
+                  )
+                }
+              } else if kw == "PRIORITY" {
+                if toks.length() < 2 {
+                  raise Bad(
+                    line_no, section, "PRIORITY requires a numeric value",
+                  )
+                }
+                let p = parse_f64_strict(toks[1], line_no, section, "PRIORITY")
+                cur_rule = Some({ ..r, priority: p, })
+              } else {
+                raise Bad(
+                  line_no,
+                  section,
+                  "unknown keyword inside [RULES]: " + toks[0],
+                )
+              }
+          }
         }
       }
       "COORDINATES" =>
@@ -882,8 +1191,7 @@ fn parse_inp_inner(
       | "REPORT"
       | "VERTICES"
       | "LABELS"
-      | "BACKDROP"
-      | "RULES" => ()
+      | "BACKDROP" => ()
       _ =>
         raise Bad(
           line_no, section, "unrecognized or missing section header before line",
@@ -891,9 +1199,55 @@ fn parse_inp_inner(
     }
   }
 
-  // Apply deferred pump default efficiency if ENERGY GLOBAL EFFICIENCY appeared after [PUMPS]
+  if cur_rule is Some(last_rule) {
+    rules.push(last_rule)
+  }
+
+  // Apply deferred pump default efficiency & per-pump [ENERGY] overrides
   for i in 0..<pumps.length() {
     pumps[i] = { ..pumps[i], efficiency: opts.pump_efficiency, }
+  }
+  for entry in pump_eff_overrides {
+    let (pid, eff, lno) = entry
+    let mut found = false
+    for i in 0..<pumps.length() {
+      if pumps[i].id == pid {
+        pumps[i] = { ..pumps[i], efficiency: eff, }
+        found = true
+        break
+      }
+    }
+    if !found {
+      raise Bad(lno, "ENERGY", "unknown pump ID in PUMP EFFICIENCY: " + pid)
+    }
+  }
+  for entry in pump_price_overrides {
+    let (pid, pr, lno) = entry
+    let mut found = false
+    for i in 0..<pumps.length() {
+      if pumps[i].id == pid {
+        pumps[i] = { ..pumps[i], energy_price: Some(pr), }
+        found = true
+        break
+      }
+    }
+    if !found {
+      raise Bad(lno, "ENERGY", "unknown pump ID in PUMP PRICE: " + pid)
+    }
+  }
+  for entry in pump_pat_overrides {
+    let (pid, pat_id, lno) = entry
+    let mut found = false
+    for i in 0..<pumps.length() {
+      if pumps[i].id == pid {
+        pumps[i] = { ..pumps[i], energy_pattern_id: Some(pat_id), }
+        found = true
+        break
+      }
+    }
+    if !found {
+      raise Bad(lno, "ENERGY", "unknown pump ID in PUMP PATTERN: " + pid)
+    }
   }
 
   // Apply deferred [EMITTERS]
@@ -1103,6 +1457,7 @@ fn parse_inp_inner(
     patterns,
     curves,
     controls,
+    rules,
     options: opts,
   })
 }
