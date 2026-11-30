@@ -67,6 +67,8 @@ jobs:
           moon run cmd/audit_suite --target js
           moon run cmd/render_svg --target wasm-gc > /tmp/net1.svg
           head -n 3 /tmp/net1.svg
+          moon run cmd/render_report --target wasm-gc > /tmp/net1_report.html
+          head -n 3 /tmp/net1_report.html
 
       - name: Run independent Python+NumPy oracle and cross-backend parity suite
         run: |

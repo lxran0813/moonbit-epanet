@@ -96,6 +96,8 @@ def solve_independent_numpy(
     formula: str,
     pumps: List[Tuple[str, str, str, float, float]] = (),  # (id, u, v, Qd_user, Hd_user) 1-pt
     prvs: List[Tuple[str, str, str, float]] = (),          # (id, u, v, P_set_user) active PRV
+    gpvs: List[Tuple[str, str, str, List[Tuple[float, float]]]] = (),  # (id, u, v, [(Q_u, H_u), ...])
+    pda: Tuple[float, float, float] | None = None,         # (pmin_user, preq_user, exp)
 ) -> Tuple[Dict[str, float], Dict[str, float]]:
     """
     Completely independent direct Newton-Raphson solver on the coupled nonlinear system
@@ -115,7 +117,12 @@ def solve_independent_numpy(
     j_elev_ft = {j[0]: to_ft(j[1]) for j in junctions}
     fixed_ft = {fid: to_ft(h) for fid, h in fixed_nodes}
 
-    all_links = [("pipe", p) for p in pipes] + [("pump", pm) for pm in pumps] + [("prv", pv) for pv in prvs]
+    all_links = (
+        [("pipe", p) for p in pipes]
+        + [("pump", pm) for pm in pumps]
+        + [("prv", pv) for pv in prvs]
+        + [("gpv", gv) for gv in gpvs]
+    )
     nl = len(all_links)
     nvar = nj + nl
 
@@ -127,14 +134,44 @@ def solve_independent_numpy(
     for k in range(nl):
         x[nj + k] = 0.5
 
+    def gpv_hl_ft(qk_cfs: float, pts_u: List[Tuple[float, float]]) -> float:
+        q_u = abs(cfs_to_q(qk_cfs))
+        sgn = -1.0 if qk_cfs < 0.0 else 1.0
+        seg = 0
+        if q_u <= pts_u[0][0]:
+            seg = 0
+        elif q_u >= pts_u[-1][0]:
+            seg = len(pts_u) - 2
+        else:
+            for idx in range(len(pts_u) - 1):
+                if pts_u[idx][0] <= q_u <= pts_u[idx + 1][0]:
+                    seg = idx
+                    break
+        x0, y0 = pts_u[seg]
+        x1, y1 = pts_u[seg + 1]
+        h_u = y0 + (y1 - y0) * (q_u - x0) / (x1 - x0)
+        return sgn * to_ft(h_u)
+
     def residual(vec: np.ndarray) -> np.ndarray:
         res = np.zeros(nvar, dtype=np.float64)
         def get_h(nid: str) -> float:
             return float(vec[j_idx[nid]]) if nid in j_idx else fixed_ft[nid]
 
-        # Nodal continuity at each junction: sum(in) - sum(out) - demand = 0
-        for i, (jid, _, dem_u) in enumerate(junctions):
-            res[i] = -q_to_cfs(dem_u)
+        # Nodal continuity at each junction: sum(in) - sum(out) - demand_actual = 0
+        for i, (jid, elev_u, dem_u) in enumerate(junctions):
+            if pda is not None and dem_u > 0.0:
+                pmin_u, preq_u, pexp = pda
+                p_head_ft = float(vec[i]) - to_ft(elev_u)
+                p_u = (p_head_ft * M_PER_FT) if is_si else (p_head_ft * PSI_PER_FT)
+                if p_u <= pmin_u:
+                    d_eff = 0.0
+                elif p_u >= preq_u:
+                    d_eff = dem_u
+                else:
+                    d_eff = dem_u * (((p_u - pmin_u) / (preq_u - pmin_u)) ** pexp)
+                res[i] = -q_to_cfs(d_eff)
+            else:
+                res[i] = -q_to_cfs(dem_u)
 
         for k, (kind, data) in enumerate(all_links):
             qk = float(vec[nj + k])
@@ -161,10 +198,14 @@ def solve_independent_numpy(
                 _, _, _, p_set = data
                 h_set = j_elev_ft[v] + (to_ft(p_set) if is_si else p_set / PSI_PER_FT)
                 res[nj + k] = hv - h_set
+            elif kind == "gpv":
+                _, _, _, pts_u = data
+                res[nj + k] = (hu - hv) - gpv_hl_ft(qk, pts_u)
         return res
 
-    for _ in range(60):
+    for _ in range(100):
         f0 = residual(x)
+        norm0 = float(np.linalg.norm(f0))
         if np.max(np.abs(f0)) < 1e-11:
             break
         J = np.zeros((nvar, nvar), dtype=np.float64)
@@ -174,7 +215,16 @@ def solve_independent_numpy(
             xp[col] += eps
             J[:, col] = (residual(xp) - f0) / eps
         dx = np.linalg.solve(J, -f0)
-        x += dx
+        # Backtracking line search to handle piecewise GPV / Wagner PDA regime transitions
+        alpha = 1.0
+        for _ in range(12):
+            cand = x + alpha * dx
+            if float(np.linalg.norm(residual(cand))) < norm0:
+                x = cand
+                break
+            alpha *= 0.5
+        else:
+            x = x + alpha * dx
 
     f_final = residual(x)
     assert np.max(np.abs(f_final)) < 1e-8, f"Independent NumPy solver residual too high: {np.max(np.abs(f_final))}"
@@ -312,6 +362,23 @@ def build_benchmark_oracles() -> Dict[str, Tuple[Dict[str, float], Dict[str, flo
         formula="H-W",
     )
 
+    # 6. Wagner PDA partial delivery + General Purpose Valve (GPV)
+    oracles["pda_gpv"] = solve_independent_numpy(
+        junctions=[
+            ("J0", 10.0, 0.0), ("J1", 10.0, 25.0), ("J2", 24.0, 30.0), ("J3", 28.0, 25.0),
+        ],
+        fixed_nodes=[("R1", 45.0)],
+        pipes=[
+            ("P1", "R1", "J0", 300.0, 200.0, 130.0, 0.0),
+            ("P2", "J1", "J2", 500.0, 150.0, 120.0, 0.0),
+            ("P3", "J2", "J3", 400.0, 150.0, 120.0, 0.0),
+        ],
+        gpvs=[("V_GPV", "J0", "J1", [(0.0, 0.0), (30.0, 2.0), (60.0, 6.5), (100.0, 15.0)])],
+        pda=(5.0, 20.0, 0.5),
+        units="LPS",
+        formula="H-W",
+    )
+
     return oracles
 
 
@@ -430,6 +497,19 @@ def main() -> int:
         assert rc == 0 and svg_out.exists()
         svg_text = svg_out.read_text(encoding="utf-8")
         assert svg_text.startswith("<svg ") and "CERTIFIED" in svg_text
+
+        # Standalone HTML + SVG dashboard report for EPS + [RULES] + Tariff
+        html_out = td_path / "rules_tariff.html"
+        rc, _, _ = run_cmd(["node", str(cli), "report", str(root / "examples" / "rules_tariff.inp"), str(html_out)], os.environ.copy(), root)
+        assert rc == 0 and html_out.exists()
+        html_text = html_out.read_text(encoding="utf-8")
+        assert html_text.startswith("<!doctype html>") and "ALL 13 STEPS CERTIFIED" in html_text and "Pump Wire Energy" in html_text
+
+        # PDA + GPV steady solve via CLI
+        rc, out, _ = run_cmd(["node", str(cli), "solve", str(root / "examples" / "pda_gpv.inp")], os.environ.copy(), root)
+        assert rc == 0
+        pda_res = json.loads(out)
+        assert pda_res["ok"] and pda_res["snapshot"]["audit"]["demand_model"] == "PDA" and pda_res["snapshot"]["audit"]["certified"]
 
         # UTF-8 BOM tolerance
         bom_inp = td_path / "bom.inp"

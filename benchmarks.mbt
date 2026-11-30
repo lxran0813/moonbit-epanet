@@ -342,8 +342,152 @@ pub fn benchmark_three_reservoir_inp() -> String {
 }
 
 ///|
+/// Wagner (1988) / EPANET 2.2 Pressure-Driven Analysis (PDA) + General Purpose Valve (GPV)
+/// benchmark network (SI LPS, Hazen-Williams). J1 receives full demand (> 20 m), J2 receives
+/// partial pressure-dependent delivery (between 5 m and 20 m), and J3 (high elevation) faces
+/// severe deficit through a GPV headloss curve.
+pub fn benchmark_pda_gpv_inp() -> String {
+  let inp =
+    #|[TITLE]
+    #|Wagner PDA Partial-Delivery & General Purpose Valve (GPV) Benchmark
+    #|
+    #|[JUNCTIONS]
+    #|;ID   Elev(m)  Demand(LPS)
+    #|J0    10.0     0.0
+    #|J1    10.0     25.0
+    #|J2    24.0     30.0
+    #|J3    28.0     25.0
+    #|
+    #|[RESERVOIRS]
+    #|R1    45.0
+    #|
+    #|[PIPES]
+    #|P1    R1   J0   300.0  200.0  130.0  0.0  Open
+    #|P2    J1   J2   500.0  150.0  120.0  0.0  Open
+    #|P3    J2   J3   400.0  150.0  120.0  0.0  Open
+    #|
+    #|[VALVES]
+    #|V_GPV J0   J1   200.0  GPV    GPV_C  0.0
+    #|
+    #|[CURVES]
+    #|;GPV_C: Flow(LPS) vs Headloss(m)
+    #|GPV_C  0.0    0.0
+    #|GPV_C  30.0   2.0
+    #|GPV_C  60.0   6.5
+    #|GPV_C  100.0  15.0
+    #|
+    #|[OPTIONS]
+    #|Units              LPS
+    #|Headloss           H-W
+    #|Demand Model       PDA
+    #|Minimum Pressure   5.0
+    #|Required Pressure  20.0
+    #|Pressure Exponent  0.5
+    #|Trials             100
+    #|Accuracy           0.0000001
+    #|
+    #|[COORDINATES]
+    #|R1    0.0    50.0
+    #|J0    80.0   50.0
+    #|J1    160.0  50.0
+    #|J2    260.0  50.0
+    #|J3    360.0  50.0
+    #|
+    #|[END]
+  inp
+}
+
+///|
+/// Compound `[RULES]` + Non-Cylindrical Tank `VolCurve` + Time-of-Use `[ENERGY]` Tariff
+/// 12-hour EPS benchmark (SI LPS).
+pub fn benchmark_rules_tariff_inp() -> String {
+  let inp =
+    #|[TITLE]
+    #|Compound [RULES], Non-Cylindrical Tank Volume Curve & Time-of-Use Tariff EPS
+    #|
+    #|[JUNCTIONS]
+    #|J1    5.0   0.0
+    #|J2    5.0   35.0  DPAT
+    #|
+    #|[RESERVOIRS]
+    #|R1    10.0
+    #|
+    #|[TANKS]
+    #|;ID  Elev  Init  Min  Max  Diam  MinVol  VolCurve
+    #|T1   40.0  4.0   1.0  10.0 12.0  0.0     VC_T1
+    #|
+    #|[PIPES]
+    #|P1    J1   J2   400.0  250.0  130.0  0.0  Open
+    #|P2    J2   T1   300.0  250.0  130.0  0.0  Open
+    #|
+    #|[PUMPS]
+    #|PMP1  R1   J1   HEAD  PC1
+    #|
+    #|[CURVES]
+    #|;Pump 1-point design curve: 50 LPS @ 45 m
+    #|PC1   50.0  45.0
+    #|;Non-cylindrical conical tank volume curve: Level(m) -> Volume(m^3)
+    #|VC_T1 0.0   0.0
+    #|VC_T1 5.0   400.0
+    #|VC_T1 10.0  1200.0
+    #|
+    #|[PATTERNS]
+    #|;Demand pattern (hourly)
+    #|DPAT  0.8  0.9  1.0  1.2  1.3  1.2  1.0  0.9  0.8  0.7  0.8  0.9
+    #|;Time-of-use electricity tariff multiplier (peak hours 4-8 cost 2x)
+    #|TOU   1.0  1.0  1.0  1.0  2.0  2.0  2.0  2.0  1.0  1.0  1.0  1.0
+    #|
+    #|[RULES]
+    #|RULE R_LOW_LEVEL
+    #|IF TANK T1 LEVEL BELOW 3.0
+    #|THEN PUMP PMP1 STATUS IS OPEN
+    #|PRIORITY 3
+    #|
+    #|RULE R_PEAK_SHAVE
+    #|IF SYSTEM CLOCKTIME >= 4:00 AM
+    #|AND SYSTEM CLOCKTIME < 8:00 AM
+    #|AND TANK T1 LEVEL ABOVE 3.2
+    #|THEN PUMP PMP1 STATUS IS CLOSED
+    #|ELSE PUMP PMP1 STATUS IS OPEN
+    #|PRIORITY 2
+    #|
+    #|RULE R_HIGH_STOP
+    #|IF TANK T1 LEVEL ABOVE 8.5
+    #|THEN PUMP PMP1 STATUS IS CLOSED
+    #|PRIORITY 5
+    #|
+    #|[ENERGY]
+    #|GLOBAL EFFICIENCY  78
+    #|GLOBAL PRICE       0.12
+    #|GLOBAL PATTERN     TOU
+    #|DEMAND CHARGE      8.5
+    #|
+    #|[TIMES]
+    #|Duration            12:00
+    #|Hydraulic Timestep  1:00
+    #|Pattern Timestep    1:00
+    #|Start Clocktime     12:00 AM
+    #|
+    #|[OPTIONS]
+    #|Units     LPS
+    #|Headloss  H-W
+    #|Trials    80
+    #|Accuracy  0.000001
+    #|
+    #|[COORDINATES]
+    #|R1    0.0    50.0
+    #|J1    100.0  50.0
+    #|J2    220.0  50.0
+    #|T1    340.0  80.0
+    #|
+    #|[END]
+  inp
+}
+
+///|
 /// Parse and return a named built-in benchmark network:
-/// `"two_loop"`, `"net1"`, `"hanoi"`, `"prv_darcy"`, or `"three_reservoir"`.
+/// `"two_loop"`, `"net1"`, `"hanoi"`, `"prv_darcy"`, `"three_reservoir"`,
+/// `"pda_gpv"`, or `"rules_tariff"`.
 pub fn load_benchmark(name : String) -> Result[Network, EpanetError] {
   match name {
     "two_loop" => Network::from_inp(benchmark_two_loop_inp())
@@ -351,6 +495,8 @@ pub fn load_benchmark(name : String) -> Result[Network, EpanetError] {
     "hanoi" => Network::from_inp(benchmark_hanoi_inp())
     "prv_darcy" => Network::from_inp(benchmark_prv_darcy_inp())
     "three_reservoir" => Network::from_inp(benchmark_three_reservoir_inp())
+    "pda_gpv" => Network::from_inp(benchmark_pda_gpv_inp())
+    "rules_tariff" => Network::from_inp(benchmark_rules_tariff_inp())
     _ => Err(UnknownElement("benchmark: " + name))
   }
 }
