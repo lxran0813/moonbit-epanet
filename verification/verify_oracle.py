@@ -317,11 +317,12 @@ def build_benchmark_oracles() -> Dict[str, Tuple[Dict[str, float], Dict[str, flo
 
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
-    exe_ext = ".exe" if os.name == "nt" else ""
 
     js_bin = root / "_build" / "js" / "release" / "build" / "cmd" / "solve_benchmark" / "solve_benchmark.js"
     wasm_bin = root / "_build" / "wasm-gc" / "release" / "build" / "cmd" / "solve_benchmark" / "solve_benchmark.wasm"
-    native_bin = root / "_build" / "native" / "release" / "build" / "cmd" / "solve_benchmark" / f"solve_benchmark{exe_ext}"
+    native_exe = root / "_build" / "native" / "release" / "build" / "cmd" / "solve_benchmark" / "solve_benchmark.exe"
+    native_plain = root / "_build" / "native" / "release" / "build" / "cmd" / "solve_benchmark" / "solve_benchmark"
+    native_bin = native_exe if native_exe.exists() else native_plain
 
     backends = []
     if js_bin.exists():
@@ -331,8 +332,8 @@ def main() -> int:
     if native_bin.exists():
         backends.append(("native", [str(native_bin)]))
 
-    if len(backends) < 2:
-        print(f"ERROR: Expected compiled release artifacts; found only {[b[0] for b in backends]}", file=sys.stderr)
+    if len(backends) < 3:
+        print(f"ERROR: Expected all 3 compiled release artifacts (js, wasm-gc, native); found only {[b[0] for b in backends]}", file=sys.stderr)
         return 1
 
     print(f"Running independent Python+NumPy oracle against backends: {[b[0] for b in backends]}")

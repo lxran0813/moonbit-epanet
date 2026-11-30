@@ -54,11 +54,21 @@ function readUtf8Strict(filePath) {
   }
 }
 
+function writeStdoutAndExit(text, exitCode) {
+  process.stdout.on("error", (err) => {
+    console.error(`Failed to write stdout: ${err.message}`);
+    process.exit(2);
+  });
+  process.stdout.write(text, () => {
+    process.exit(exitCode);
+  });
+}
+
 function main() {
   const argv = process.argv.slice(2);
   if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
-    process.stdout.write(HELP_TEXT);
-    process.exit(0);
+    writeStdoutAndExit(HELP_TEXT, 0);
+    return;
   }
 
   const cmd = argv[0];
@@ -72,18 +82,14 @@ function main() {
 
   if (cmd === "solve") {
     const resStr = core.solve_inp_json(inpText);
-    process.stdout.write(resStr + "\n");
     const parsed = JSON.parse(resStr);
-    if (!parsed.ok) process.exit(2);
-    if (!parsed.snapshot.audit.certified) process.exit(3);
-    process.exit(0);
+    const code = !parsed.ok ? 2 : parsed.snapshot.audit.certified ? 0 : 3;
+    writeStdoutAndExit(resStr + "\n", code);
   } else if (cmd === "eps") {
     const resStr = core.solve_eps_json(inpText);
-    process.stdout.write(resStr + "\n");
     const parsed = JSON.parse(resStr);
-    if (!parsed.ok) process.exit(2);
-    if (!parsed.eps.summary.all_certified) process.exit(3);
-    process.exit(0);
+    const code = !parsed.ok ? 2 : parsed.eps.summary.all_certified ? 0 : 3;
+    writeStdoutAndExit(resStr + "\n", code);
   } else if (cmd === "fireflow") {
     if (argv.length < 4) {
       console.error("Usage: fireflow <network.inp> <required_flow> <min_pressure>");
@@ -96,11 +102,9 @@ function main() {
       process.exit(2);
     }
     const resStr = core.fire_flow_json(inpText, reqFlow, minP);
-    process.stdout.write(resStr + "\n");
     const parsed = JSON.parse(resStr);
-    if (!parsed.ok) process.exit(2);
-    if (!parsed.report.all_passed) process.exit(3);
-    process.exit(0);
+    const code = !parsed.ok ? 2 : parsed.report.all_passed ? 0 : 3;
+    writeStdoutAndExit(resStr + "\n", code);
   } else if (cmd === "n1") {
     if (argv.length < 3) {
       console.error("Usage: n1 <network.inp> <min_pressure>");
@@ -112,10 +116,9 @@ function main() {
       process.exit(2);
     }
     const resStr = core.n1_contingency_json(inpText, minP);
-    process.stdout.write(resStr + "\n");
     const parsed = JSON.parse(resStr);
-    if (!parsed.ok) process.exit(2);
-    process.exit(0);
+    const code = !parsed.ok ? 2 : 0;
+    writeStdoutAndExit(resStr + "\n", code);
   } else if (cmd === "svg") {
     const out = core.render_svg_from_inp(inpText);
     if (!out.startsWith("<svg")) {
@@ -124,10 +127,10 @@ function main() {
     }
     if (argv.length >= 3) {
       fs.writeFileSync(argv[2], out, "utf8");
+      process.exit(0);
     } else {
-      process.stdout.write(out);
+      writeStdoutAndExit(out, 0);
     }
-    process.exit(0);
   } else {
     console.error(`Unknown command '${cmd}'. Use --help.`);
     process.exit(2);
