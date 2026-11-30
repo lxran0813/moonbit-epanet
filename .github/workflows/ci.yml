@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Format, Interface, 3-Backend Tests, Packaging, and Python Oracle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install MoonBit toolchain (>= 1.0.0-rc1)
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Verify minimum compiler version (>= 1.0.0-rc1)
+        run: |
+          moon version --all
+          moonc -v
+
+      - name: Check formatting and generated interface (.mbti)
+        run: |
+          moon fmt --check
+          moon info --target wasm-gc
+          git diff --exit-code -- '*.mbti'
+
+      - name: Typecheck all targets with --deny-warn
+        run: moon check --target all --deny-warn
+
+      - name: Run unit and domain tests on JS, Wasm-GC, and Native
+        run: |
+          moon test --target js --deny-warn
+          moon test --target wasm-gc --deny-warn
+          moon test --target native --deny-warn
+
+      - name: Build release targets (JS, Wasm-GC, Native)
+        run: |
+          moon build --target js --release --deny-warn
+          moon build --target wasm-gc --release --deny-warn
+          moon build --target native --release --deny-warn
+
+      - name: Verify Mooncakes package archive
+        run: moon package --list
+
+      - name: Execute runnable CLI examples across backends
+        run: |
+          moon run cmd/main --target js
+          moon run cmd/main --target wasm-gc
+          moon run cmd/audit_suite --target js
+          moon run cmd/render_svg --target wasm-gc > /tmp/net1.svg
+          head -n 3 /tmp/net1.svg
+
+      - name: Run independent Python+NumPy oracle and cross-backend parity suite
+        run: |
+          python3 -m pip install --quiet numpy
+          python3 verification/verify_oracle.py
