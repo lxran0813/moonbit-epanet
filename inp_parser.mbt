@@ -1,0 +1,1108 @@
+///|
+priv suberror ParseFault {
+  Bad(Int32, String, String)
+}
+
+///|
+fn ascii_upper(s : String) -> String {
+  let sb = StringBuilder()
+  for c in s {
+    if c >= 'a' && c <= 'z' {
+      sb.write_char(Int32::unsafe_to_char(c.to_int() - 32))
+    } else {
+      sb.write_char(c)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+fn strip_comment(line : String) -> String {
+  let sb = StringBuilder()
+  for c in line {
+    if c == ';' {
+      break
+    }
+    if c != '\r' {
+      sb.write_char(c)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+fn trim_ascii(s : String) -> String {
+  let chars : Array[Char] = []
+  for c in s {
+    chars.push(c)
+  }
+  let mut lo = 0
+  let mut hi = chars.length()
+  while lo < hi &&
+        (
+          chars[lo] == ' ' ||
+          chars[lo] == '\t' ||
+          chars[lo] == '\r' ||
+          chars[lo] == '\n'
+        ) {
+    lo += 1
+  }
+  while hi > lo &&
+        (
+          chars[hi - 1] == ' ' ||
+          chars[hi - 1] == '\t' ||
+          chars[hi - 1] == '\r' ||
+          chars[hi - 1] == '\n'
+        ) {
+    hi -= 1
+  }
+  let sb = StringBuilder()
+  for i in lo..<hi {
+    sb.write_char(chars[i])
+  }
+  sb.to_string()
+}
+
+///|
+fn split_lines(input : String) -> Array[String] {
+  let lines : Array[String] = []
+  let sb = StringBuilder()
+  for c in input {
+    if c == '\n' {
+      lines.push(sb.to_string())
+      sb.reset()
+    } else if c != '\r' {
+      sb.write_char(c)
+    }
+  }
+  lines.push(sb.to_string())
+  lines
+}
+
+///|
+fn split_tokens(line : String) -> Array[String] {
+  let out : Array[String] = []
+  let sb = StringBuilder()
+  let mut in_tok = false
+  for c in line {
+    if c == ' ' || c == '\t' || c == '\r' {
+      if in_tok {
+        out.push(sb.to_string())
+        sb.reset()
+        in_tok = false
+      }
+    } else {
+      sb.write_char(c)
+      in_tok = true
+    }
+  }
+  if in_tok {
+    out.push(sb.to_string())
+  }
+  out
+}
+
+///|
+fn split_char(s : String, sep : Char) -> Array[String] {
+  let out : Array[String] = []
+  let sb = StringBuilder()
+  for c in s {
+    if c == sep {
+      out.push(sb.to_string())
+      sb.reset()
+    } else {
+      sb.write_char(c)
+    }
+  }
+  out.push(sb.to_string())
+  out
+}
+
+///|
+fn parse_f64_strict(
+  tok : String,
+  line : Int32,
+  section : String,
+  field : String,
+) -> Double raise ParseFault {
+  let v = @strings.parse_double(tok) catch {
+    _ =>
+      raise Bad(
+        line,
+        section,
+        "invalid numeric value for " + field + ": " + tok,
+      )
+  }
+  if !v.is_finite() {
+    raise Bad(
+      line,
+      section,
+      "non-finite numeric value for " + field + ": " + tok,
+    )
+  }
+  v
+}
+
+///|
+fn parse_i32_strict(
+  tok : String,
+  line : Int32,
+  section : String,
+  field : String,
+) -> Int32 raise ParseFault {
+  let v = @strings.parse_int(tok) catch {
+    _ => raise Bad(line, section, "invalid integer for " + field + ": " + tok)
+  }
+  v
+}
+
+///|
+/// Parse EPANET time values such as `24:00`, `1:30:15`, `24`, `30 MIN`, `2 HRS`, `60 SEC`, `2 DAYS`, `6:00 AM`, `2:00 PM`.
+fn parse_epanet_time_sec(
+  tokens : Array[String],
+  start_idx : Int32,
+  line : Int32,
+  section : String,
+  field : String,
+  is_clocktime : Bool,
+) -> Int32 raise ParseFault {
+  if start_idx >= tokens.length() {
+    raise Bad(line, section, "missing time value for " + field)
+  }
+  let raw = tokens[start_idx]
+  let parts = split_char(raw, ':')
+  let mut secs : Double = 0.0
+  if parts.length() == 1 {
+    let val = parse_f64_strict(raw, line, section, field)
+    let unit = if start_idx + 1 < tokens.length() {
+      ascii_upper(tokens[start_idx + 1])
+    } else {
+      "HOURS"
+    }
+    if unit == "SEC" || unit == "SECS" || unit == "SECOND" || unit == "SECONDS" {
+      secs = val
+    } else if unit == "MIN" ||
+      unit == "MINS" ||
+      unit == "MINUTE" ||
+      unit == "MINUTES" {
+      secs = val * 60.0
+    } else if unit == "HR" || unit == "HRS" || unit == "HOUR" || unit == "HOURS" {
+      secs = val * 3600.0
+    } else if unit == "DAY" || unit == "DAYS" {
+      secs = val * 86400.0
+    } else if is_clocktime && (unit == "AM" || unit == "PM") {
+      let mut h = val
+      if unit == "AM" {
+        if h >= 12.0 && h < 13.0 {
+          h -= 12.0
+        }
+      } else if h < 12.0 {
+        h += 12.0
+      }
+      secs = h * 3600.0
+    } else {
+      secs = val * 3600.0
+    }
+  } else if parts.length() == 2 || parts.length() == 3 {
+    let mut h = parse_f64_strict(parts[0], line, section, field)
+    let m = parse_f64_strict(parts[1], line, section, field)
+    let s = if parts.length() == 3 {
+      parse_f64_strict(parts[2], line, section, field)
+    } else {
+      0.0
+    }
+    if h < 0.0 || m < 0.0 || s < 0.0 {
+      raise Bad(
+        line,
+        section,
+        "negative time component for " + field + ": " + raw,
+      )
+    }
+    if is_clocktime && start_idx + 1 < tokens.length() {
+      let ampm = ascii_upper(tokens[start_idx + 1])
+      if ampm == "AM" {
+        if h >= 12.0 && h < 13.0 {
+          h -= 12.0
+        }
+      } else if ampm == "PM" {
+        if h < 12.0 {
+          h += 12.0
+        }
+      }
+    }
+    secs = h * 3600.0 + m * 60.0 + s
+  } else {
+    raise Bad(line, section, "malformed time syntax for " + field + ": " + raw)
+  }
+  if secs < 0.0 {
+    raise Bad(line, section, "negative time for " + field)
+  }
+  let rounded = @math.round(secs).to_int()
+  if is_clocktime {
+    rounded % 86400
+  } else {
+    rounded
+  }
+}
+
+///|
+fn parse_flow_unit(
+  tok : String,
+  line : Int32,
+  section : String,
+) -> FlowUnit raise ParseFault {
+  match ascii_upper(tok) {
+    "CFS" => CFS
+    "GPM" => GPM
+    "MGD" => MGD
+    "IMGD" => IMGD
+    "AFD" => AFD
+    "LPS" => LPS
+    "LPM" => LPM
+    "MLD" => MLD
+    "CMH" => CMH
+    "CMD" => CMD
+    _ => raise Bad(line, section, "unsupported flow unit: " + tok)
+  }
+}
+
+///|
+fn parse_headloss_formula(
+  tok : String,
+  line : Int32,
+  section : String,
+) -> HeadlossFormula raise ParseFault {
+  match ascii_upper(tok) {
+    "H-W" | "HW" | "HAZEN-WILLIAMS" => HazenWilliams
+    "D-W" | "DW" | "DARCY-WEISBACH" => DarcyWeisbach
+    "C-M" | "CM" | "CHEZY-MANNING" => ChezyManning
+    _ => raise Bad(line, section, "unsupported headloss formula: " + tok)
+  }
+}
+
+///|
+fn parse_valve_type(
+  tok : String,
+  line : Int32,
+  section : String,
+) -> ValveType raise ParseFault {
+  match ascii_upper(tok) {
+    "PRV" => PRV
+    "PSV" => PSV
+    "PBV" => PBV
+    "FCV" => FCV
+    "TCV" => TCV
+    _ => raise Bad(line, section, "unsupported valve type: " + tok)
+  }
+}
+
+///|
+fn find_pattern_idx(patterns : Array[TimePattern], id : String) -> Int32? {
+  for i in 0..<patterns.length() {
+    if patterns[i].id == id {
+      return Some(i)
+    }
+  }
+  None
+}
+
+///|
+fn find_curve_idx(curves : Array[Curve], id : String) -> Int32? {
+  for i in 0..<curves.length() {
+    if curves[i].id == id {
+      return Some(i)
+    }
+  }
+  None
+}
+
+///|
+/// Parse an EPANET 2.2 `.inp` text document into a typed `Network`.
+/// Performs strict line-numbered syntax diagnostics without silent fallbacks.
+pub fn Network::from_inp(input : String) -> Result[Network, EpanetError] {
+  parse_inp_inner(input) catch {
+    Bad(line, section, msg) => Err(ParseError(line, section, msg))
+  }
+}
+
+///|
+fn parse_inp_inner(
+  input : String,
+) -> Result[Network, EpanetError] raise ParseFault {
+  let title : Array[String] = []
+  let junctions : Array[Junction] = []
+  let reservoirs : Array[Reservoir] = []
+  let tanks : Array[Tank] = []
+  let pipes : Array[Pipe] = []
+  let pumps : Array[Pump] = []
+  let valves : Array[Valve] = []
+  let patterns : Array[TimePattern] = []
+  let curves : Array[Curve] = []
+  let controls : Array[SimpleControl] = []
+  let mut opts = SimulationOptions::default()
+
+  // Deferred updates applied after all elements are read
+  let emitters : Array[(String, Double, Int32)] = []
+  let status_overrides : Array[(String, String, Int32)] = []
+  let init_qualities : Array[(String, Double, Int32)] = []
+  let coords : Array[(String, Double, Double)] = []
+  let pipe_bulk_overrides : Array[(String, Double, Int32)] = []
+  let pipe_wall_overrides : Array[(String, Double, Int32)] = []
+  let extra_demands : Array[(String, Double, String?, Int32)] = []
+  let demand_reset_seen : Map[String, Bool] = Map([])
+
+  let lines = split_lines(input)
+  let mut section = ""
+  for idx in 0..<lines.length() {
+    let line_no : Int32 = idx + 1
+    let raw_line = lines[idx]
+    let clean = trim_ascii(strip_comment(raw_line))
+    if clean.length() == 0 {
+      continue
+    }
+    if clean.has_prefix("[") && clean.has_suffix("]") {
+      let inner = trim_ascii(
+        clean.exact_view(start=1, end=clean.length() - 1).to_owned(),
+      )
+      section = ascii_upper(inner)
+      if section == "END" {
+        break
+      }
+      continue
+    }
+    if section == "TITLE" {
+      title.push(clean)
+      continue
+    }
+    let toks = split_tokens(clean)
+    if toks.length() == 0 {
+      continue
+    }
+    match section {
+      "JUNCTIONS" => {
+        if toks.length() < 2 {
+          raise Bad(
+            line_no, section, "junction requires at least ID and elevation",
+          )
+        }
+        let id = toks[0]
+        let elev = parse_f64_strict(toks[1], line_no, section, "elevation")
+        let demand = if toks.length() >= 3 {
+          parse_f64_strict(toks[2], line_no, section, "demand")
+        } else {
+          0.0
+        }
+        let pat = if toks.length() >= 4 { Some(toks[3]) } else { None }
+        junctions.push({
+          id,
+          elevation: elev,
+          base_demand: demand,
+          pattern_id: pat,
+          emitter_coeff: 0.0,
+          initial_quality: 0.0,
+          x: None,
+          y: None,
+        })
+      }
+      "RESERVOIRS" => {
+        if toks.length() < 2 {
+          raise Bad(line_no, section, "reservoir requires ID and total head")
+        }
+        let id = toks[0]
+        let head = parse_f64_strict(toks[1], line_no, section, "head")
+        let pat = if toks.length() >= 3 { Some(toks[2]) } else { None }
+        reservoirs.push({
+          id,
+          head,
+          head_pattern_id: pat,
+          initial_quality: 0.0,
+          x: None,
+          y: None,
+        })
+      }
+      "TANKS" => {
+        if toks.length() < 6 {
+          raise Bad(
+            line_no, section, "tank requires ID, elevation, init_level, min_level, max_level, diameter",
+          )
+        }
+        let id = toks[0]
+        let elev = parse_f64_strict(toks[1], line_no, section, "elevation")
+        let init_lvl = parse_f64_strict(toks[2], line_no, section, "init_level")
+        let min_lvl = parse_f64_strict(toks[3], line_no, section, "min_level")
+        let max_lvl = parse_f64_strict(toks[4], line_no, section, "max_level")
+        let diam = parse_f64_strict(toks[5], line_no, section, "diameter")
+        let min_vol = if toks.length() >= 7 {
+          parse_f64_strict(toks[6], line_no, section, "min_volume")
+        } else {
+          0.0
+        }
+        let can_overflow = if toks.length() >= 9 {
+          ascii_upper(toks[8]) == "YES"
+        } else {
+          false
+        }
+        tanks.push({
+          id,
+          elevation: elev,
+          init_level: init_lvl,
+          min_level: min_lvl,
+          max_level: max_lvl,
+          diameter: diam,
+          min_volume: min_vol,
+          can_overflow,
+          initial_quality: 0.0,
+          x: None,
+          y: None,
+        })
+      }
+      "PIPES" => {
+        if toks.length() < 6 {
+          raise Bad(
+            line_no, section, "pipe requires ID, node1, node2, length, diameter, roughness",
+          )
+        }
+        let id = toks[0]
+        let node1 = toks[1]
+        let node2 = toks[2]
+        let length = parse_f64_strict(toks[3], line_no, section, "length")
+        let diameter = parse_f64_strict(toks[4], line_no, section, "diameter")
+        let roughness = parse_f64_strict(toks[5], line_no, section, "roughness")
+        let minor_loss = if toks.length() >= 7 {
+          parse_f64_strict(toks[6], line_no, section, "minor_loss")
+        } else {
+          0.0
+        }
+        let mut status = Open
+        let mut has_cv = false
+        if toks.length() >= 8 {
+          match ascii_upper(toks[7]) {
+            "OPEN" => status = Open
+            "CLOSED" => status = Closed
+            "CV" => {
+              status = Open
+              has_cv = true
+            }
+            _ => raise Bad(line_no, section, "invalid pipe status: " + toks[7])
+          }
+        }
+        pipes.push({
+          id,
+          node1,
+          node2,
+          length,
+          diameter,
+          roughness,
+          minor_loss,
+          initial_status: status,
+          has_check_valve: has_cv,
+          bulk_coeff: None,
+          wall_coeff: None,
+        })
+      }
+      "PUMPS" => {
+        if toks.length() < 5 {
+          raise Bad(
+            line_no, section, "pump requires ID, node1, node2, and keyword parameters (HEAD or POWER)",
+          )
+        }
+        let id = toks[0]
+        let node1 = toks[1]
+        let node2 = toks[2]
+        let mut spec : PumpSpec? = None
+        let mut speed = 1.0
+        let mut speed_pat : String? = None
+        let mut i = 3
+        while i + 1 < toks.length() {
+          let key = ascii_upper(toks[i])
+          let val = toks[i + 1]
+          match key {
+            "POWER" => {
+              let p = parse_f64_strict(val, line_no, section, "POWER")
+              spec = Some(Power(p))
+            }
+            "HEAD" => spec = Some(HeadCurve(val))
+            "SPEED" => speed = parse_f64_strict(val, line_no, section, "SPEED")
+            "PATTERN" => speed_pat = Some(val)
+            _ =>
+              raise Bad(
+                line_no,
+                section,
+                "unknown pump parameter keyword: " + toks[i],
+              )
+          }
+          i += 2
+        }
+        match spec {
+          Some(s) =>
+            pumps.push({
+              id,
+              node1,
+              node2,
+              spec: s,
+              speed,
+              speed_pattern_id: speed_pat,
+              initial_status: Open,
+              efficiency: opts.pump_efficiency,
+            })
+          None =>
+            raise Bad(
+              line_no, section, "pump missing HEAD curve or POWER rating",
+            )
+        }
+      }
+      "VALVES" => {
+        if toks.length() < 6 {
+          raise Bad(
+            line_no, section, "valve requires ID, node1, node2, diameter, type, setting",
+          )
+        }
+        let id = toks[0]
+        let node1 = toks[1]
+        let node2 = toks[2]
+        let diameter = parse_f64_strict(toks[3], line_no, section, "diameter")
+        let vtype = parse_valve_type(toks[4], line_no, section)
+        let setting = parse_f64_strict(toks[5], line_no, section, "setting")
+        let minor_loss = if toks.length() >= 7 {
+          parse_f64_strict(toks[6], line_no, section, "minor_loss")
+        } else {
+          0.0
+        }
+        valves.push({
+          id,
+          node1,
+          node2,
+          diameter,
+          valve_type: vtype,
+          setting,
+          minor_loss,
+          initial_status: Active,
+        })
+      }
+      "EMITTERS" => {
+        if toks.length() < 2 {
+          raise Bad(
+            line_no, section, "emitter requires junction ID and coefficient",
+          )
+        }
+        let coeff = parse_f64_strict(toks[1], line_no, section, "emitter_coeff")
+        emitters.push((toks[0], coeff, line_no))
+      }
+      "DEMANDS" => {
+        if toks.length() < 2 {
+          raise Bad(
+            line_no, section, "demand entry requires junction ID and base demand",
+          )
+        }
+        let q = parse_f64_strict(toks[1], line_no, section, "demand")
+        let pat = if toks.length() >= 3 { Some(toks[2]) } else { None }
+        extra_demands.push((toks[0], q, pat, line_no))
+      }
+      "PATTERNS" => {
+        if toks.length() < 2 {
+          raise Bad(
+            line_no, section, "pattern requires ID and at least one multiplier",
+          )
+        }
+        let pid = toks[0]
+        let vals : Array[Double] = []
+        for k in 1..<toks.length() {
+          vals.push(parse_f64_strict(toks[k], line_no, section, "multiplier"))
+        }
+        match find_pattern_idx(patterns, pid) {
+          Some(pidx) =>
+            for v in vals {
+              patterns[pidx].multipliers.push(v)
+            }
+          None => patterns.push({ id: pid, multipliers: vals, })
+        }
+      }
+      "CURVES" => {
+        if toks.length() < 3 {
+          raise Bad(line_no, section, "curve requires ID, X value, and Y value")
+        }
+        let cid = toks[0]
+        let x = parse_f64_strict(toks[1], line_no, section, "curve_x")
+        let y = parse_f64_strict(toks[2], line_no, section, "curve_y")
+        match find_curve_idx(curves, cid) {
+          Some(cidx) => curves[cidx].points.push({ x, y, })
+          None => curves.push({ id: cid, points: [{ x, y, }], })
+        }
+      }
+      "STATUS" => {
+        if toks.length() < 2 {
+          raise Bad(
+            line_no, section, "status entry requires link ID and status/setting",
+          )
+        }
+        status_overrides.push((toks[0], toks[1], line_no))
+      }
+      "CONTROLS" => {
+        // LINK <id> <OPEN|CLOSED|setting> IF NODE <nid> <ABOVE|BELOW> <val>
+        // LINK <id> <OPEN|CLOSED|setting> AT TIME <t>
+        // LINK <id> <OPEN|CLOSED|setting> AT CLOCKTIME <t> [AM|PM]
+        if toks.length() < 6 || ascii_upper(toks[0]) != "LINK" {
+          raise Bad(
+            line_no, section, "expected 'LINK <id> <status/setting> IF/AT ...'",
+          )
+        }
+        let link_id = toks[1]
+        let act_tok = ascii_upper(toks[2])
+        let action = match act_tok {
+          "OPEN" => SetStatus(Open)
+          "CLOSED" => SetStatus(Closed)
+          _ =>
+            SetSetting(
+              parse_f64_strict(toks[2], line_no, section, "control_setting"),
+            )
+        }
+        let kw3 = ascii_upper(toks[3])
+        if kw3 == "IF" {
+          if toks.length() < 8 || ascii_upper(toks[4]) != "NODE" {
+            raise Bad(
+              line_no, section, "expected 'IF NODE <id> ABOVE|BELOW <value>'",
+            )
+          }
+          let nid = toks[5]
+          let cmp = ascii_upper(toks[6])
+          let thresh = parse_f64_strict(
+            toks[7],
+            line_no,
+            section,
+            "control_threshold",
+          )
+          let cond = match cmp {
+            "ABOVE" => NodeAbove(nid, thresh)
+            "BELOW" => NodeBelow(nid, thresh)
+            _ =>
+              raise Bad(
+                line_no,
+                section,
+                "expected ABOVE or BELOW, got: " + toks[6],
+              )
+          }
+          controls.push({ link_id, action, condition: cond, })
+        } else if kw3 == "AT" {
+          let kw4 = ascii_upper(toks[4])
+          if kw4 == "TIME" {
+            let tsec = parse_epanet_time_sec(
+              toks, 5, line_no, section, "AT TIME", false,
+            )
+            controls.push({ link_id, action, condition: AtTime(tsec), })
+          } else if kw4 == "CLOCKTIME" {
+            let tsec = parse_epanet_time_sec(
+              toks, 5, line_no, section, "AT CLOCKTIME", true,
+            )
+            controls.push({ link_id, action, condition: AtClockTime(tsec), })
+          } else {
+            raise Bad(line_no, section, "expected TIME or CLOCKTIME after AT")
+          }
+        } else {
+          raise Bad(line_no, section, "expected IF or AT in control statement")
+        }
+      }
+      "QUALITY" => {
+        if toks.length() < 2 {
+          raise Bad(
+            line_no, section, "quality entry requires node ID and initial quality",
+          )
+        }
+        let q = parse_f64_strict(toks[1], line_no, section, "initial_quality")
+        init_qualities.push((toks[0], q, line_no))
+      }
+      "REACTIONS" => {
+        let k0 = ascii_upper(toks[0])
+        if k0 == "GLOBAL" && toks.length() >= 3 {
+          let k1 = ascii_upper(toks[1])
+          let v = parse_f64_strict(toks[2], line_no, section, "reaction_coeff")
+          if k1 == "BULK" {
+            opts = { ..opts, global_bulk_coeff: v, }
+          } else if k1 == "WALL" {
+            opts = { ..opts, global_wall_coeff: v, }
+          }
+        } else if k0 == "BULK" && toks.length() >= 3 {
+          let v = parse_f64_strict(toks[2], line_no, section, "pipe_bulk_coeff")
+          pipe_bulk_overrides.push((toks[1], v, line_no))
+        } else if k0 == "WALL" && toks.length() >= 3 {
+          let v = parse_f64_strict(toks[2], line_no, section, "pipe_wall_coeff")
+          pipe_wall_overrides.push((toks[1], v, line_no))
+        }
+      }
+      "ENERGY" =>
+        if toks.length() >= 3 &&
+          ascii_upper(toks[0]) == "GLOBAL" &&
+          ascii_upper(toks[1]) == "EFFICIENCY" {
+          let eff_pct = parse_f64_strict(
+            toks[2],
+            line_no,
+            section,
+            "GLOBAL EFFICIENCY",
+          )
+          if eff_pct <= 0.0 || eff_pct > 100.0 {
+            raise Bad(line_no, section, "pump efficiency must be in (0, 100]")
+          }
+          opts = { ..opts, pump_efficiency: eff_pct / 100.0, }
+        }
+      "TIMES" => {
+        if toks.length() < 2 {
+          continue
+        }
+        let k0 = ascii_upper(toks[0])
+        if k0 == "DURATION" {
+          let sec = parse_epanet_time_sec(
+            toks, 1, line_no, section, "DURATION", false,
+          )
+          opts = { ..opts, duration_sec: sec, }
+        } else if toks.length() >= 3 {
+          let pair = k0 + " " + ascii_upper(toks[1])
+          match pair {
+            "HYDRAULIC TIMESTEP" => {
+              let sec = parse_epanet_time_sec(
+                toks, 2, line_no, section, pair, false,
+              )
+              opts = { ..opts, hydraulic_timestep_sec: sec, }
+            }
+            "QUALITY TIMESTEP" => {
+              let sec = parse_epanet_time_sec(
+                toks, 2, line_no, section, pair, false,
+              )
+              opts = { ..opts, quality_timestep_sec: sec, }
+            }
+            "PATTERN TIMESTEP" => {
+              let sec = parse_epanet_time_sec(
+                toks, 2, line_no, section, pair, false,
+              )
+              opts = { ..opts, pattern_timestep_sec: sec, }
+            }
+            "PATTERN START" => {
+              let sec = parse_epanet_time_sec(
+                toks, 2, line_no, section, pair, false,
+              )
+              opts = { ..opts, pattern_start_sec: sec, }
+            }
+            "REPORT TIMESTEP" => {
+              let sec = parse_epanet_time_sec(
+                toks, 2, line_no, section, pair, false,
+              )
+              opts = { ..opts, report_timestep_sec: sec, }
+            }
+            "REPORT START" => {
+              let sec = parse_epanet_time_sec(
+                toks, 2, line_no, section, pair, false,
+              )
+              opts = { ..opts, report_start_sec: sec, }
+            }
+            "START CLOCKTIME" => {
+              let sec = parse_epanet_time_sec(
+                toks, 2, line_no, section, pair, true,
+              )
+              opts = { ..opts, start_clocktime_sec: sec, }
+            }
+            _ => ()
+          }
+        }
+      }
+      "OPTIONS" => {
+        if toks.length() < 2 {
+          continue
+        }
+        let k0 = ascii_upper(toks[0])
+        match k0 {
+          "UNITS" =>
+            opts = {
+              ..opts,
+              units: parse_flow_unit(toks[1], line_no, section),
+            }
+          "HEADLOSS" =>
+            opts = {
+              ..opts,
+              headloss: parse_headloss_formula(toks[1], line_no, section),
+            }
+          "TRIALS" => {
+            let t = parse_i32_strict(toks[1], line_no, section, "TRIALS")
+            opts = { ..opts, trials: t, }
+          }
+          "ACCURACY" => {
+            let a = parse_f64_strict(toks[1], line_no, section, "ACCURACY")
+            opts = { ..opts, accuracy: a, }
+          }
+          "VISCOSITY" => {
+            let v = parse_f64_strict(toks[1], line_no, section, "VISCOSITY")
+            opts = { ..opts, viscosity: v, }
+          }
+          "PATTERN" => opts = { ..opts, default_pattern: Some(toks[1]), }
+          "QUALITY" => {
+            let qkind = ascii_upper(toks[1])
+            if qkind == "NONE" {
+              opts = { ..opts, quality_mode: None, }
+            } else if qkind == "AGE" {
+              opts = { ..opts, quality_mode: Age, }
+            } else if qkind == "TRACE" {
+              if toks.length() < 3 {
+                raise Bad(
+                  line_no, section, "QUALITY TRACE requires a source node ID",
+                )
+              }
+              opts = { ..opts, quality_mode: Trace(toks[2]), }
+            } else {
+              opts = { ..opts, quality_mode: Chemical(toks[1]), }
+            }
+          }
+          _ =>
+            if toks.length() >= 3 {
+              let pair = k0 + " " + ascii_upper(toks[1])
+              match pair {
+                "SPECIFIC GRAVITY" => {
+                  let sg = parse_f64_strict(toks[2], line_no, section, pair)
+                  opts = { ..opts, specific_gravity: sg, }
+                }
+                "DEMAND MULTIPLIER" => {
+                  let dm = parse_f64_strict(toks[2], line_no, section, pair)
+                  opts = { ..opts, demand_multiplier: dm, }
+                }
+                "EMITTER EXPONENT" => {
+                  let ee = parse_f64_strict(toks[2], line_no, section, pair)
+                  opts = { ..opts, emitter_exponent: ee, }
+                }
+                _ => ()
+              }
+            }
+        }
+      }
+      "COORDINATES" =>
+        if toks.length() >= 3 {
+          let x = parse_f64_strict(toks[1], line_no, section, "coord_x")
+          let y = parse_f64_strict(toks[2], line_no, section, "coord_y")
+          coords.push((toks[0], x, y))
+        }
+      // Ignored non-hydraulic display/metadata sections standard in EPANET .inp files
+      "TAGS"
+      | "SOURCES"
+      | "MIXING"
+      | "REPORT"
+      | "VERTICES"
+      | "LABELS"
+      | "BACKDROP"
+      | "RULES" => ()
+      _ =>
+        raise Bad(
+          line_no, section, "unrecognized or missing section header before line",
+        )
+    }
+  }
+
+  // Apply deferred pump default efficiency if ENERGY GLOBAL EFFICIENCY appeared after [PUMPS]
+  for i in 0..<pumps.length() {
+    pumps[i] = { ..pumps[i], efficiency: opts.pump_efficiency, }
+  }
+
+  // Apply deferred [EMITTERS]
+  for entry in emitters {
+    let (jid, coeff, lno) = entry
+    let mut found = false
+    for i in 0..<junctions.length() {
+      if junctions[i].id == jid {
+        junctions[i] = { ..junctions[i], emitter_coeff: coeff, }
+        found = true
+        break
+      }
+    }
+    if !found {
+      raise Bad(lno, "EMITTERS", "unknown junction ID in [EMITTERS]: " + jid)
+    }
+  }
+
+  // Apply deferred [DEMANDS] (replaces junction inline demand on first entry, accumulates if multiple)
+  for entry in extra_demands {
+    let (jid, q, pat, lno) = entry
+    let mut found = false
+    for i in 0..<junctions.length() {
+      if junctions[i].id == jid {
+        let already = match demand_reset_seen.get(jid) {
+          Some(true) => true
+          _ => false
+        }
+        let next_q = if already { junctions[i].base_demand + q } else { q }
+        let next_pat = match pat {
+          Some(p) => Some(p)
+          None => junctions[i].pattern_id
+        }
+        junctions[i] = {
+          ..junctions[i],
+          base_demand: next_q,
+          pattern_id: next_pat,
+        }
+        demand_reset_seen[jid] = true
+        found = true
+        break
+      }
+    }
+    if !found {
+      raise Bad(lno, "DEMANDS", "unknown junction ID in [DEMANDS]: " + jid)
+    }
+  }
+
+  // Apply deferred [STATUS]
+  for entry in status_overrides {
+    let (lid, val, lno) = entry
+    let up = ascii_upper(val)
+    let mut found = false
+    for i in 0..<pipes.length() {
+      if pipes[i].id == lid {
+        if up == "OPEN" {
+          pipes[i] = { ..pipes[i], initial_status: Open, }
+        } else if up == "CLOSED" {
+          pipes[i] = { ..pipes[i], initial_status: Closed, }
+        } else {
+          raise Bad(lno, "STATUS", "pipe status must be OPEN or CLOSED: " + val)
+        }
+        found = true
+        break
+      }
+    }
+    if !found {
+      for i in 0..<pumps.length() {
+        if pumps[i].id == lid {
+          if up == "OPEN" {
+            pumps[i] = { ..pumps[i], initial_status: Open, }
+          } else if up == "CLOSED" {
+            pumps[i] = { ..pumps[i], initial_status: Closed, }
+          } else {
+            let spd = parse_f64_strict(val, lno, "STATUS", "pump_speed")
+            pumps[i] = { ..pumps[i], speed: spd, initial_status: Open, }
+          }
+          found = true
+          break
+        }
+      }
+    }
+    if !found {
+      for i in 0..<valves.length() {
+        if valves[i].id == lid {
+          if up == "OPEN" {
+            valves[i] = { ..valves[i], initial_status: Open, }
+          } else if up == "CLOSED" {
+            valves[i] = { ..valves[i], initial_status: Closed, }
+          } else {
+            let s = parse_f64_strict(val, lno, "STATUS", "valve_setting")
+            valves[i] = { ..valves[i], setting: s, initial_status: Active, }
+          }
+          found = true
+          break
+        }
+      }
+    }
+    if !found {
+      raise Bad(lno, "STATUS", "unknown link ID in [STATUS]: " + lid)
+    }
+  }
+
+  // Apply deferred [QUALITY]
+  for entry in init_qualities {
+    let (nid, qval, lno) = entry
+    let mut found = false
+    for i in 0..<junctions.length() {
+      if junctions[i].id == nid {
+        junctions[i] = { ..junctions[i], initial_quality: qval, }
+        found = true
+        break
+      }
+    }
+    if !found {
+      for i in 0..<reservoirs.length() {
+        if reservoirs[i].id == nid {
+          reservoirs[i] = { ..reservoirs[i], initial_quality: qval, }
+          found = true
+          break
+        }
+      }
+    }
+    if !found {
+      for i in 0..<tanks.length() {
+        if tanks[i].id == nid {
+          tanks[i] = { ..tanks[i], initial_quality: qval, }
+          found = true
+          break
+        }
+      }
+    }
+    if !found {
+      raise Bad(lno, "QUALITY", "unknown node ID in [QUALITY]: " + nid)
+    }
+  }
+
+  // Apply deferred pipe reaction overrides
+  for entry in pipe_bulk_overrides {
+    let (pid, v, lno) = entry
+    let mut found = false
+    for i in 0..<pipes.length() {
+      if pipes[i].id == pid {
+        pipes[i] = { ..pipes[i], bulk_coeff: Some(v), }
+        found = true
+        break
+      }
+    }
+    if !found {
+      raise Bad(lno, "REACTIONS", "unknown pipe ID in BULK reaction: " + pid)
+    }
+  }
+  for entry in pipe_wall_overrides {
+    let (pid, v, lno) = entry
+    let mut found = false
+    for i in 0..<pipes.length() {
+      if pipes[i].id == pid {
+        pipes[i] = { ..pipes[i], wall_coeff: Some(v), }
+        found = true
+        break
+      }
+    }
+    if !found {
+      raise Bad(lno, "REACTIONS", "unknown pipe ID in WALL reaction: " + pid)
+    }
+  }
+
+  // Apply deferred [COORDINATES]
+  for entry in coords {
+    let (nid, x, y) = entry
+    let mut found = false
+    for i in 0..<junctions.length() {
+      if junctions[i].id == nid {
+        junctions[i] = { ..junctions[i], x: Some(x), y: Some(y), }
+        found = true
+        break
+      }
+    }
+    if !found {
+      for i in 0..<reservoirs.length() {
+        if reservoirs[i].id == nid {
+          reservoirs[i] = { ..reservoirs[i], x: Some(x), y: Some(y), }
+          found = true
+          break
+        }
+      }
+    }
+    if !found {
+      for i in 0..<tanks.length() {
+        if tanks[i].id == nid {
+          tanks[i] = { ..tanks[i], x: Some(x), y: Some(y), }
+          found = true
+          break
+        }
+      }
+    }
+  }
+
+  Ok({
+    title,
+    junctions,
+    reservoirs,
+    tanks,
+    pipes,
+    pumps,
+    valves,
+    patterns,
+    curves,
+    controls,
+    options: opts,
+  })
+}
