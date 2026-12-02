@@ -4,7 +4,9 @@
 /// Chlorine + Water Age, and Compound [RULES] + Non-Cylindrical Tank + TOU Tariff EPS)
 /// and print audited JSON summaries.
 fn main {
-  let names = ["two_loop", "hanoi", "prv_darcy", "three_reservoir", "pda_gpv"]
+  let names = [
+    "two_loop", "hanoi", "prv_darcy", "three_reservoir", "pda_gpv", "grid_10x10",
+  ]
   for name in names {
     let net = @epanet.load_benchmark(name).unwrap()
     let snap = net.solve_steady_state().unwrap()
@@ -42,4 +44,15 @@ fn main {
     "summary": ToJson::to_json(rt_eps.summary),
   }
   println(rt_out.stringify())
+
+  // EPANET 2.2 All-4 Tank Mixing Models (MIXED, 2COMP, FIFO, LIFO) + [SOURCES] + Efficiency Curve
+  let tm = @epanet.load_benchmark("tank_mixing").unwrap()
+  let tm_eps = tm.solve_eps().unwrap()
+  let tm_q = tm.solve_water_quality(tm_eps).unwrap()
+  let tm_out : Json = {
+    "benchmark": ToJson::to_json("tank_mixing_4models"),
+    "summary": ToJson::to_json(tm_eps.summary),
+    "quality_final": ToJson::to_json(tm_q.final_node_values),
+  }
+  println(tm_out.stringify())
 }

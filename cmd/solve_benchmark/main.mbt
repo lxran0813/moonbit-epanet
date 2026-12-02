@@ -21,7 +21,37 @@ fn main {
       @env.exit(2)
     }
     Ok(net) =>
-      if mode == "eps" {
+      if mode == "quality" {
+        match net.solve_eps() {
+          Err(e) => {
+            let err_json : Json = {
+              "ok": ToJson::to_json(false),
+              "error": ToJson::to_json(e),
+            }
+            println(err_json.stringify())
+            @env.exit(3)
+          }
+          Ok(eps) =>
+            match net.solve_water_quality(eps) {
+              Err(e) => {
+                let err_json : Json = {
+                  "ok": ToJson::to_json(false),
+                  "error": ToJson::to_json(e),
+                }
+                println(err_json.stringify())
+                @env.exit(3)
+              }
+              Ok(qual) => {
+                let out : Json = {
+                  "ok": ToJson::to_json(true),
+                  "eps": ToJson::to_json(eps),
+                  "quality": ToJson::to_json(qual),
+                }
+                println(out.stringify())
+              }
+            }
+        }
+      } else if mode == "eps" {
         match net.solve_eps() {
           Err(e) => {
             let err_json : Json = {

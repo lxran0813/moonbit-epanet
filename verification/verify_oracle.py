@@ -379,6 +379,26 @@ def build_benchmark_oracles() -> Dict[str, Tuple[Dict[str, float], Dict[str, flo
         formula="H-W",
     )
 
+    # 7. 10x10 Looped Municipal Grid (101 nodes, 181 links, active inlet PRV) — exercises MD Sparse LU
+    g_juncs = []
+    g_pipes = []
+    for r in range(10):
+        for c in range(10):
+            cur = f"N_{r}_{c}"
+            g_juncs.append((cur, 10.0 + 0.5 * (r + c), 1.0))
+            if c + 1 < 10:
+                g_pipes.append((f"PH_{r}_{c}", cur, f"N_{r}_{c + 1}", 150.0, 200.0, 130.0, 0.0))
+            if r + 1 < 10:
+                g_pipes.append((f"PV_{r}_{c}", cur, f"N_{r + 1}_{c}", 150.0, 200.0, 130.0, 0.0))
+    oracles["grid_10x10"] = solve_independent_numpy(
+        junctions=g_juncs,
+        fixed_nodes=[("R0", 85.0)],
+        pipes=g_pipes,
+        prvs=[("V_PRV", "R0", "N_0_0", 55.0)],
+        units="LPS",
+        formula="H-W",
+    )
+
     return oracles
 
 
@@ -459,10 +479,43 @@ def main() -> int:
             (name, len(snap0["nodes"]), len(snap0["links"]), snap0["iterations"], max_h_err, max_q_err, max_cross_h, max_cross_q)
         )
         print(
-            f"  PASS {name:16s} | nodes={len(snap0['nodes']):2d} links={len(snap0['links']):2d} "
+            f"  PASS {name:16s} | nodes={len(snap0['nodes']):3d} links={len(snap0['links']):3d} "
             f"iters={snap0['iterations']:2d} | vs_oracle: max|dH|={max_h_err:.3e}, max|dQ|={max_q_err:.3e} | "
             f"cross_backend: max|dH|={max_cross_h:.3e}, max|dQ|={max_cross_q:.3e}"
         )
+
+    # Cross-backend verification of all 4 EPANET 2.2 tank mixing models (MIXED, 2COMP, FIFO, LIFO)
+    # + [SOURCES] SETPOINT + variable pump efficiency curve
+    tm_by_backend = {}
+    for bname, cmd in backends:
+        env = os.environ.copy()
+        env["EPANET_BENCHMARK"] = "tank_mixing"
+        env["EPANET_MODE"] = "quality"
+        rc, out, err = run_cmd(cmd, env, root)
+        if rc != 0:
+            print(f"FAIL [{bname}/tank_mixing]: exit={rc}, stderr={err}", file=sys.stderr)
+            return 1
+        data = json.loads(out)
+        assert data["ok"] is True and data["eps"]["summary"]["all_certified"] is True
+        tm_by_backend[bname] = data["quality"]
+
+    q0 = tm_by_backend[backends[0][0]]
+    snap5 = dict(q0["snapshots"][5]["node_values"])
+    assert abs(snap5["J_F"] - 0.0) < 1e-6, f"FIFO tap should drain old 0.0 water first: {snap5}"
+    assert abs(snap5["J_L"] - 2.0) < 1e-3, f"LIFO tap should short-circuit fresh 2.0 water first: {snap5}"
+    assert snap5["J_L"] > snap5["J_2"] + 0.05 > snap5["J_M"] + 0.1 > snap5["J_F"] + 0.1
+    max_tm_cross = 0.0
+    for bname, qb in tm_by_backend.items():
+        if bname == backends[0][0]:
+            continue
+        for s0, sb in zip(q0["snapshots"], qb["snapshots"]):
+            for (_, v0), (_, vb) in zip(s0["node_values"], sb["node_values"]):
+                max_tm_cross = max(max_tm_cross, abs(v0 - vb))
+    assert max_tm_cross < 1e-10, f"tank_mixing cross-backend quality drift: {max_tm_cross}"
+    print(
+        f"  PASS {'tank_mixing':16s} | 4 models @t=5h: LIFO={snap5['J_L']:.3f} > 2COMP={snap5['J_2']:.3f} "
+        f"> MIXED={snap5['J_M']:.3f} > FIFO={snap5['J_F']:.3f} | cross_backend: max|dC|={max_tm_cross:.3e}"
+    )
 
     # Verify Node.js CLI (tools/epanet.cjs) end-to-end
     cli = root / "tools" / "epanet.cjs"
@@ -510,6 +563,15 @@ def main() -> int:
         assert rc == 0
         pda_res = json.loads(out)
         assert pda_res["ok"] and pda_res["snapshot"]["audit"]["demand_model"] == "PDA" and pda_res["snapshot"]["audit"]["certified"]
+
+        # Tank Mixing (MIXED, 2COMP, FIFO, LIFO) + Sources + Pump Efficiency Curve via CLI
+        rc, out, _ = run_cmd(["node", str(cli), "eps", str(root / "examples" / "tank_mixing.inp")], os.environ.copy(), root)
+        assert rc == 0
+        tm_cli = json.loads(out)
+        assert tm_cli["ok"] and tm_cli["eps"]["summary"]["all_certified"] and "quality" in tm_cli
+        tm_html = td_path / "tank_mixing.html"
+        rc, _, _ = run_cmd(["node", str(cli), "report", str(root / "examples" / "tank_mixing.inp"), str(tm_html)], os.environ.copy(), root)
+        assert rc == 0 and tm_html.exists() and "Water Quality" in tm_html.read_text(encoding="utf-8")
 
         # UTF-8 BOM tolerance
         bom_inp = td_path / "bom.inp"

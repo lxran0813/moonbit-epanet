@@ -1,0 +1,506 @@
+///|
+fn find_q_val(vals : Array[(String, Double)], id : String) -> Double {
+  for p in vals {
+    if p.0 == id {
+      return p.1
+    }
+  }
+  abort("missing node quality: " + id)
+}
+
+///|
+fn assert_near_v3(
+  actual : Double,
+  expected : Double,
+  tol : Double,
+) -> Unit raise {
+  let diff = (actual - expected).abs()
+  if diff > tol {
+    fail(
+      "expected " +
+      expected.to_string() +
+      ", got " +
+      actual.to_string() +
+      " (|diff|=" +
+      diff.to_string() +
+      " > " +
+      tol.to_string() +
+      ")",
+    )
+  }
+}
+
+///|
+test "all four EPANET 2.2 tank mixing models (MIXED, 2COMP, FIFO, LIFO) physical ordering" {
+  let net = @epanet.load_benchmark("tank_mixing").unwrap()
+  assert_eq(net.tanks.length(), 4)
+  assert_eq(net.tanks[0].mixing_model, @epanet.Mixed)
+  assert_eq(net.tanks[1].mixing_model, @epanet.TwoComp(0.25))
+  assert_eq(net.tanks[2].mixing_model, @epanet.Fifo)
+  assert_eq(net.tanks[3].mixing_model, @epanet.Lifo)
+
+  let eps = net.solve_eps().unwrap()
+  assert_true(eps.summary.all_converged && eps.summary.all_certified)
+  let qual = net.solve_water_quality(eps).unwrap()
+  assert_eq(qual.snapshots.length(), 9) // 0..8h
+
+  // During early drain (t = 5h, index 5):
+  // - LIFO short-circuits newly filled 2.0 mg/L water straight back out (~2.0 mg/L)
+  // - 2COMP(0.25) has concentrated mixing compartment > MIXED
+  // - MIXED blends uniformly across entire tank volume
+  // - FIFO releases initial oldest 0.0 mg/L water first (~0.0 mg/L)
+  let snap5 = qual.snapshots[5].node_values
+  let q_lifo = find_q_val(snap5, "J_L")
+  let q_2c = find_q_val(snap5, "J_2")
+  let q_mix = find_q_val(snap5, "J_M")
+  let q_fifo = find_q_val(snap5, "J_F")
+
+  assert_near_v3(q_fifo, 0.0, 1.0e-6)
+  assert_near_v3(q_lifo, 2.0, 1.0e-3)
+  assert_true(q_lifo > q_2c + 0.05)
+  assert_true(q_2c > q_mix + 0.05)
+  assert_true(q_mix > q_fifo + 0.1)
+}
+
+///|
+test "2COMP with fraction 1.0 matches MIXED to machine precision" {
+  let base_inp = @epanet.benchmark_tank_mixing_inp()
+  let net = @epanet.Network::from_inp(base_inp).unwrap()
+  let tanks_mod : Array[@epanet.Tank] = []
+  for t in net.tanks {
+    if t.id == "T_2C" {
+      tanks_mod.push({ ..t, mixing_model: @epanet.TwoComp(1.0), })
+    } else {
+      tanks_mod.push(t)
+    }
+  }
+  let net2 = { ..net, tanks: tanks_mod, }
+  let eps = net2.solve_eps().unwrap()
+  let qual = net2.solve_water_quality(eps).unwrap()
+  for snap in qual.snapshots {
+    let qm = find_q_val(snap.node_values, "T_MIX")
+    let q2 = find_q_val(snap.node_values, "T_2C")
+    assert_near_v3(q2, qm, 1.0e-9)
+  }
+}
+
+///|
+test "all four [SOURCES] modes (CONCEN, MASS, FLOWPACED, SETPOINT) with patterns" {
+  // Simple 1-pipe gravity feed: R1 (Head 50m, InitQual 0.5) -> P1 (short, 10m) -> J1 (Dem 10 LPS) -> P2 (10m) -> J2 (Dem 10 LPS)
+  // Flow through P1 = 20 LPS; flow through P2 = 10 LPS. Zero decay so concentrations are exact!
+  let make_src_inp = fn(src_block : String) -> String {
+    "[TITLE]\nSources test\n" +
+    "[JUNCTIONS]\nJ1 10.0 10.0\nJ2 10.0 10.0\n" +
+    "[RESERVOIRS]\nR1 50.0\n" +
+    "[PIPES]\nP1 R1 J1 10.0 200.0 130.0 0.0 Open\nP2 J1 J2 10.0 200.0 130.0 0.0 Open\n" +
+    "[PATTERNS]\nSPAT 1.0 2.0\n" +
+    "[QUALITY]\nR1 0.5\nJ1 0.5\nJ2 0.5\n" +
+    "[SOURCES]\n" +
+    src_block +
+    "\n[TIMES]\nDuration 2:00\nHydraulic Timestep 1:00\nQuality Timestep 0:05\nPattern Timestep 1:00\n" +
+    "[OPTIONS]\nUnits LPS\nHeadloss H-W\nQuality Chlorine mg/L\n[END]\n"
+  }
+
+  // 1. CONCEN with pattern on R1: hour 0 -> 1.0 * 1.0 = 1.0, hour 1 -> 1.0 * 2.0 = 2.0
+  let n_concen = @epanet.Network::from_inp(make_src_inp("R1 CONCEN 1.0 SPAT")).unwrap()
+  let q_concen = n_concen
+    .solve_water_quality(n_concen.solve_eps().unwrap())
+    .unwrap()
+  assert_near_v3(
+    find_q_val(q_concen.snapshots[1].node_values, "J2"),
+    1.0,
+    1.0e-5,
+  )
+  assert_near_v3(
+    find_q_val(q_concen.snapshots[2].node_values, "J2"),
+    2.0,
+    1.0e-5,
+  )
+
+  // 2. FLOWPACED on J1 (+0.4 * SPAT): R1=0.5 -> at hour 0 J1=0.9, at hour 1 J1=0.5+0.8=1.3
+  let n_fp = @epanet.Network::from_inp(make_src_inp("J1 FLOWPACED 0.4 SPAT")).unwrap()
+  let q_fp = n_fp.solve_water_quality(n_fp.solve_eps().unwrap()).unwrap()
+  assert_near_v3(find_q_val(q_fp.snapshots[1].node_values, "J1"), 0.9, 1.0e-5)
+  assert_near_v3(find_q_val(q_fp.snapshots[2].node_values, "J1"), 1.3, 1.0e-5)
+
+  // 3. SETPOINT on J1 (1.2 mg/L): boosts 0.5 up to 1.2 mg/L
+  let n_sp = @epanet.Network::from_inp(make_src_inp("J1 SETPOINT 1.2")).unwrap()
+  let q_sp = n_sp.solve_water_quality(n_sp.solve_eps().unwrap()).unwrap()
+  assert_near_v3(find_q_val(q_sp.snapshots[1].node_values, "J2"), 1.2, 1.0e-5)
+
+  // 4. MASS on J1 (600 mg/min = 10 mg/s into 20 L/s flow -> +0.5 mg/L above 0.5 => 1.0 mg/L!)
+  let n_mass = @epanet.Network::from_inp(make_src_inp("J1 MASS 600.0")).unwrap()
+  let q_mass = n_mass.solve_water_quality(n_mass.solve_eps().unwrap()).unwrap()
+  assert_near_v3(find_q_val(q_mass.snapshots[1].node_values, "J1"), 1.0, 1.0e-4)
+  assert_near_v3(find_q_val(q_mass.snapshots[1].node_values, "J2"), 1.0, 1.0e-4)
+}
+
+///|
+test "EPANET 2.2 [REACTIONS] 2nd-order bulk, limiting potential, 0th-order wall, and per-tank override" {
+  // Static closed-inlet tank holding water for 1 day (24h) lets us check exact ODE integration!
+  // 1. Second-order decay: dC/dt = kb * C^2, kb = -1.0, C0 = 2.0 => C(1 day) = C0 / (1 - kb * C0 * 1) = 2 / 3
+  let inp_2nd =
+    #|[TITLE]
+    #|2nd order bulk reaction
+    #|[JUNCTIONS]
+    #|J1 0.0 0.0
+    #|[RESERVOIRS]
+    #|R1 20.0
+    #|[TANKS]
+    #|T1 15.0 5.0 1.0 10.0 10.0 0.0
+    #|[PIPES]
+    #|P1 R1 J1 100.0 200.0 130.0 0.0 Open
+    #|P2 J1 T1 100.0 200.0 130.0 0.0 Open
+    #|[QUALITY]
+    #|R1 2.0
+    #|J1 2.0
+    #|T1 2.0
+    #|[REACTIONS]
+    #|ORDER BULK 2.0
+    #|ORDER TANK 2.0
+    #|GLOBAL BULK -1.0
+    #|[TIMES]
+    #|Duration 24:00
+    #|Hydraulic Timestep 1:00
+    #|Quality Timestep 0:15
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Quality Chlorine mg/L
+    #|[END]
+  let n2 = @epanet.Network::from_inp(inp_2nd).unwrap()
+  let q2 = n2.solve_water_quality(n2.solve_eps().unwrap()).unwrap()
+  let t1_final = find_q_val(q2.final_node_values, "T1")
+  assert_near_v3(t1_final, 2.0 / 3.0, 1.0e-5)
+
+  // 2. First-order growth toward LIMITING POTENTIAL C_L = 5.0 with per-tank TANK T1 0.5 (1/day):
+  // Exact analytical: C(1 day) = 5.0 - (5.0 - 1.0) * exp(-0.5)
+  let inp_lim =
+    #|[TITLE]
+    #|Limiting potential and per-tank override
+    #|[JUNCTIONS]
+    #|J1 0.0 0.0
+    #|[RESERVOIRS]
+    #|R1 20.0
+    #|[TANKS]
+    #|T1 15.0 5.0 1.0 10.0 10.0 0.0
+    #|[PIPES]
+    #|P1 R1 J1 100.0 200.0 130.0 0.0 Open
+    #|P2 J1 T1 100.0 200.0 130.0 0.0 Open
+    #|[QUALITY]
+    #|R1 1.0
+    #|J1 1.0
+    #|T1 1.0
+    #|[REACTIONS]
+    #|ORDER BULK 1.0
+    #|ORDER WALL 0.0
+    #|ORDER TANK 1.0
+    #|GLOBAL BULK 0.1
+    #|GLOBAL WALL -0.05
+    #|LIMITING POTENTIAL 5.0
+    #|TANK T1 0.5
+    #|[TIMES]
+    #|Duration 24:00
+    #|Hydraulic Timestep 1:00
+    #|Quality Timestep 0:15
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Quality THM mg/L
+    #|[END]
+  let n_lim = @epanet.Network::from_inp(inp_lim).unwrap()
+  assert_eq(n_lim.tanks[0].bulk_coeff, Some(0.5))
+  assert_eq(n_lim.options.wall_reaction_order, 0.0)
+  let q_lim = n_lim.solve_water_quality(n_lim.solve_eps().unwrap()).unwrap()
+  let expected_lim = 5.0 - 4.0 * @math.exp(-0.5)
+  assert_near_v3(
+    find_q_val(q_lim.final_node_values, "T1"),
+    expected_lim,
+    1.0e-5,
+  )
+}
+
+///|
+test "variable pump efficiency curve ([ENERGY] PUMP EFFICIENCY <curve>) and affinity scaling" {
+  // Put [ENERGY] BEFORE [CURVES] with a numeric curve ID "2" to verify order-independent resolution!
+  let inp =
+    #|[TITLE]
+    #|Pump Efficiency Curve Test
+    #|[JUNCTIONS]
+    #|J1 0.0 50.0
+    #|[RESERVOIRS]
+    #|R1 0.0
+    #|[PIPES]
+    #|P1 J1 R1 100.0 200.0 130.0 0.0 Closed
+    #|[PUMPS]
+    #|PMP1 R1 J1 HEAD 1
+    #|[ENERGY]
+    #|PUMP PMP1 EFFICIENCY 2
+    #|[CURVES]
+    #|1 50.0 40.0
+    #|2 20.0 60.0
+    #|2 50.0 85.0
+    #|2 80.0 70.0
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  assert_eq(net.pumps[0].efficiency_curve_id, Some("2"))
+  let snap = net.solve_steady_state().unwrap()
+  assert_true(snap.converged && snap.audit.certified)
+  let mut pmp_kw = 0.0
+  let mut pmp_hl = 0.0
+  let mut pmp_q = 0.0
+  for lr in snap.links {
+    if lr.id == "PMP1" {
+      pmp_kw = lr.power_kw
+      pmp_hl = lr.headloss
+      pmp_q = lr.flow
+    }
+  }
+  // At Q = 50 LPS, curve "2" gives exact efficiency = 85% (0.85)
+  let expected_kw = @epanet.hydraulic_power_kw(
+    @epanet.flow_to_cfs(pmp_q, @epanet.LPS),
+    @epanet.length_to_ft(-pmp_hl, @epanet.LPS),
+    1.0,
+    0.85,
+  )
+  assert_near_v3(pmp_kw, expected_kw, 1.0e-9)
+
+  // Verify eval_pump_efficiency affinity scaling: at speed=0.5 and Q=25 LPS -> Q_ref=50 LPS -> 0.85!
+  let eff_scaled = @epanet.eval_pump_efficiency(
+    @epanet.flow_to_cfs(25.0, @epanet.LPS),
+    0.5,
+    0.75,
+    Some("2"),
+    net.curves,
+    @epanet.LPS,
+  )
+  assert_near_v3(eff_scaled, 0.85, 1.0e-12)
+}
+
+///|
+test "EPANET 2.2 tank Overflow YES allows spilling at max_level while NO closes inlet" {
+  let make_ovf_inp = fn(ovf : String) -> String {
+    "[TITLE]\nTank Overflow Test\n" +
+    "[JUNCTIONS]\nJ1 0.0 5.0\n" +
+    "[RESERVOIRS]\nR1 60.0\n" +
+    "[TANKS]\nT1 20.0 10.0 1.0 10.0 5.0 0.0 * " +
+    ovf +
+    "\n[PIPES]\nP1 R1 J1 100.0 200.0 130.0 0.0 Open\nP2 J1 T1 100.0 200.0 130.0 0.0 Open\n" +
+    "[TIMES]\nDuration 2:00\nHydraulic Timestep 1:00\n" +
+    "[OPTIONS]\nUnits LPS\nHeadloss H-W\n[END]\n"
+  }
+  let n_no = @epanet.Network::from_inp(make_ovf_inp("NO")).unwrap()
+  let e_no = n_no.solve_eps().unwrap()
+  let mut p2_flow_no = 999.0
+  for lr in e_no.snapshots[1].links {
+    if lr.id == "P2" {
+      p2_flow_no = lr.flow
+    }
+  }
+  assert_near_v3(p2_flow_no, 0.0, 1.0e-9)
+
+  let n_yes = @epanet.Network::from_inp(make_ovf_inp("YES")).unwrap()
+  let e_yes = n_yes.solve_eps().unwrap()
+  let mut p2_flow_yes = 0.0
+  for lr in e_yes.snapshots[1].links {
+    if lr.id == "P2" {
+      p2_flow_yes = lr.flow
+    }
+  }
+  assert_true(p2_flow_yes > 10.0) // tank stays open and spills excess inflow over weir
+}
+
+///|
+test "to_inp round-trip preserves [MIXING], [SOURCES], [REACTIONS], and pump efficiency curves" {
+  let net1 = @epanet.load_benchmark("tank_mixing").unwrap()
+  let text = net1.to_inp()
+  assert_true(text.contains("[MIXING]"))
+  assert_true(text.contains("2COMP"))
+  assert_true(text.contains("FIFO"))
+  assert_true(text.contains("LIFO"))
+  assert_true(text.contains("[SOURCES]"))
+  assert_true(text.contains("CONCEN"))
+  assert_true(text.contains("EFFICIENCY\tEFF1"))
+
+  let net2 = @epanet.Network::from_inp(text).unwrap()
+  assert_eq(net2.tanks.length(), net1.tanks.length())
+  for i in 0..<net1.tanks.length() {
+    assert_eq(net2.tanks[i].mixing_model, net1.tanks[i].mixing_model)
+  }
+  assert_eq(net2.sources, net1.sources)
+  assert_eq(net2.pumps[0].efficiency_curve_id, Some("EFF1"))
+
+  let q1 = net1.solve_water_quality(net1.solve_eps().unwrap()).unwrap()
+  let q2 = net2.solve_water_quality(net2.solve_eps().unwrap()).unwrap()
+  for i in 0..<q1.final_node_values.length() {
+    assert_near_v3(
+      q1.final_node_values[i].1,
+      q2.final_node_values[i].1,
+      1.0e-10,
+    )
+  }
+}
+
+///|
+test "validator rejects invalid [MIXING], [SOURCES], efficiency curves, and reaction orders" {
+  // Invalid 2COMP fraction > 1.0 in parser
+  let bad_mix =
+    #|[JUNCTIONS]
+    #|J1 0 10
+    #|[TANKS]
+    #|T1 10 5 1 10 10 0
+    #|[PIPES]
+    #|P1 T1 J1 100 200 130 0 Open
+    #|[MIXING]
+    #|T1 2COMP 1.5
+    #|[END]
+  assert_true(@epanet.Network::from_inp(bad_mix) is Err(_))
+
+  // Unknown source node & unknown efficiency curve rejected by validate()
+  let bad_src =
+    #|[JUNCTIONS]
+    #|J1 0 10
+    #|[RESERVOIRS]
+    #|R1 50
+    #|[PIPES]
+    #|P1 R1 J1 100 200 130 0 Open
+    #|[SOURCES]
+    #|GHOST SETPOINT 1.0
+    #|[END]
+  let n_bs = @epanet.Network::from_inp(bad_src).unwrap()
+  assert_true(n_bs.validate() is Err(_))
+
+  let bad_eff =
+    #|[JUNCTIONS]
+    #|J1 0 10
+    #|[RESERVOIRS]
+    #|R1 0
+    #|[PUMPS]
+    #|P1 R1 J1 HEAD HC
+    #|[CURVES]
+    #|HC 20 40
+    #|BAD_E 10 120
+    #|[ENERGY]
+    #|PUMP P1 EFFICIENCY BAD_E
+    #|[END]
+  let n_be = @epanet.Network::from_inp(bad_eff).unwrap()
+  assert_true(n_be.validate() is Err(_))
+
+  let bad_ord =
+    #|[JUNCTIONS]
+    #|J1 0 10
+    #|[RESERVOIRS]
+    #|R1 50
+    #|[PIPES]
+    #|P1 R1 J1 100 200 130 0 Open
+    #|[REACTIONS]
+    #|ORDER WALL 2.0
+    #|[END]
+  let n_bo = @epanet.Network::from_inp(bad_ord).unwrap()
+  assert_true(n_bo.validate() is Err(_))
+}
+
+///|
+test "sparse MD-ordered LU matches dense Gaussian elimination on SPD and saddle-point systems" {
+  // 6x6 indefinite saddle-point matrix (4 SPD junction rows + 2 augmented PRV Lagrange rows)
+  let n = 6
+  let sb = @epanet.SparseLinearBuilder::new(n)
+  let dense = Array::make(n * n, 0.0)
+  let set_entry = fn(r : Int32, c : Int32, v : Double) {
+    sb.add(r, c, v)
+    dense[r * n + c] += v
+  }
+  set_entry(0, 0, 5.0)
+  set_entry(0, 1, -2.0)
+  set_entry(1, 0, -2.0)
+  set_entry(1, 1, 6.0)
+  set_entry(1, 2, -1.5)
+  set_entry(2, 1, -1.5)
+  set_entry(2, 2, 4.5)
+  set_entry(2, 3, -1.0)
+  set_entry(3, 2, -1.0)
+  set_entry(3, 3, 3.5)
+  // Augmented PRV constraints (zero diagonal at rows 4 and 5!)
+  set_entry(0, 4, 1.0)
+  set_entry(1, 4, -1.0)
+  set_entry(4, 1, 1.0)
+  set_entry(2, 5, 1.0)
+  set_entry(3, 5, -1.0)
+  set_entry(5, 3, 1.0)
+
+  let rhs = [10.0, -3.0, 7.0, 2.0, 42.5, 31.0]
+  let x_dense = @epanet.solve_linear_system(n, dense, rhs, 1).unwrap()
+  let x_sparse = @epanet.solve_sparse_lu(sb, rhs, 1).unwrap()
+  for i in 0..<n {
+    assert_near_v3(x_sparse[i], x_dense[i], 1.0e-12)
+  }
+}
+
+///|
+test "sparse MD LU solves 10x10 (101-node) and 20x20 (401-node) looped grids with active PRV" {
+  let g10 = @epanet.load_benchmark("grid_10x10").unwrap()
+  let s10 = g10.solve_steady_state().unwrap()
+  assert_true(s10.converged && s10.audit.certified)
+  assert_true(s10.audit.max_mass_imbalance < 1.0e-9)
+  assert_true(s10.audit.max_headloss_residual < 1.0e-9)
+  assert_true(s10.audit.active_valves.contains("V_PRV"))
+  // Verify PRV regulates N_0_0 pressure to exact 55.0 m (head = elev 10 + 55 = 65 m)
+  for nd in s10.nodes {
+    if nd.id == "N_0_0" {
+      assert_near_v3(nd.pressure, 55.0, 1.0e-9)
+    }
+  }
+
+  // 20x20 looped municipal grid: 400 junctions + 1 reservoir, 760 pipes + 1 active PRV (dim=401)
+  let g20 = @epanet.Network::from_inp(@epanet.benchmark_grid_inp(20, 20)).unwrap()
+  let s20 = g20.solve_steady_state().unwrap()
+  assert_true(s20.converged && s20.audit.certified)
+  assert_eq(s20.nodes.length(), 401)
+  assert_eq(s20.links.length(), 761)
+  assert_true(s20.audit.max_mass_imbalance < 1.0e-8)
+  assert_true(s20.audit.max_headloss_residual < 1.0e-8)
+}
+
+///|
+test "EPANET 2.2 metadata sections and extended OPTIONS/TIMES parse without error" {
+  let inp =
+    #|[TITLE]
+    #|Full EPANET 2.2 Section Compatibility
+    #|[JUNCTIONS]
+    #|J1 10.0 15.0
+    #|[RESERVOIRS]
+    #|R1 50.0
+    #|[PIPES]
+    #|P1 R1 J1 200.0 200.0 130.0 0.0 Open
+    #|[TAGS]
+    #|NODE J1 ZONE_A
+    #|[VERTICES]
+    #|P1 50.0 25.0
+    #|[LABELS]
+    #|10.0 10.0 "District A"
+    #|[BACKDROP]
+    #|DIMENSIONS 0.0 0.0 100.0 100.0
+    #|UNITS Meters
+    #|[REPORT]
+    #|Status Yes
+    #|Summary No
+    #|[TIMES]
+    #|Duration 0:00
+    #|Statistic AVERAGE
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Unbalanced Continue 10
+    #|Checkfreq 2
+    #|Maxcheck 10
+    #|Damplimit 0
+    #|Diffusivity 1.0
+    #|Tolerance 0.01
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  let snap = net.solve_steady_state().unwrap()
+  assert_true(snap.converged && snap.audit.certified)
+}

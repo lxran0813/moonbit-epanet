@@ -485,9 +485,196 @@ pub fn benchmark_rules_tariff_inp() -> String {
 }
 
 ///|
+/// EPANET 2.2 Tank Mixing Comparison (`MIXED`, `2COMP`, `FIFO`, `LIFO`) + `[SOURCES]`
+/// (`CONCEN` with pattern) + Variable Pump Efficiency Curve (`[ENERGY]` `PUMP EFFICIENCY <curve>`)
+/// 8-hour fill-then-drain water-quality benchmark.
+pub fn benchmark_tank_mixing_inp() -> String {
+  let inp =
+    #|[TITLE]
+    #|EPANET 2.2 Tank Mixing (MIXED, 2COMP, FIFO, LIFO), Sources & Pump Efficiency Curve
+    #|
+    #|[JUNCTIONS]
+    #|;ID     Elev    Demand  Pattern
+    #|J_M     0.0     15.0    D_CYC
+    #|J_2     0.0     15.0    D_CYC
+    #|J_F     0.0     15.0    D_CYC
+    #|J_L     0.0     15.0    D_CYC
+    #|
+    #|[RESERVOIRS]
+    #|R1      0.0
+    #|
+    #|[TANKS]
+    #|;ID     Elev    InitLvl MinLvl  MaxLvl  Diam    MinVol  VolCurve  Overflow
+    #|T_MIX   20.0    4.0     1.0     10.0    12.0    0.0     *         NO
+    #|T_2C    20.0    4.0     1.0     10.0    12.0    0.0     *         NO
+    #|T_FIFO  20.0    4.0     1.0     10.0    12.0    0.0     *         NO
+    #|T_LIFO  20.0    4.0     1.0     10.0    12.0    0.0     *         NO
+    #|
+    #|[PIPES]
+    #|;ID     Node1   Node2   Length  Diam    Rough   Minor   Status
+    #|P_TM    J_M     T_MIX   20.0    250.0   130.0   0.0     Open
+    #|P_T2    J_2     T_2C    20.0    250.0   130.0   0.0     Open
+    #|P_TF    J_F     T_FIFO  20.0    250.0   130.0   0.0     Open
+    #|P_TL    J_L     T_LIFO  20.0    250.0   130.0   0.0     Open
+    #|
+    #|[PUMPS]
+    #|PMP_M   R1      J_M     HEAD    PC_MIX
+    #|PMP_2   R1      J_2     HEAD    PC_MIX
+    #|PMP_F   R1      J_F     HEAD    PC_MIX
+    #|PMP_L   R1      J_L     HEAD    PC_MIX
+    #|
+    #|[CURVES]
+    #|;1-point pump head curve: 25 LPS @ 30 m per branch
+    #|PC_MIX  25.0    30.0
+    #|;Variable pump efficiency curve: Flow(LPS) -> Efficiency(%)
+    #|EFF1    10.0    62.0
+    #|EFF1    25.0    84.0
+    #|EFF1    40.0    76.0
+    #|EFF1    55.0    60.0
+    #|
+    #|[PATTERNS]
+    #|;Fill phase (0-4h: demand=0), Drain phase (4-8h: demand=15 LPS per branch)
+    #|D_CYC   0.0     0.0     0.0     0.0     1.0     1.0     1.0     1.0
+    #|;Source concentration pattern active during fill (0-4h)
+    #|P_SRC   1.0     1.0     1.0     1.0     1.0     1.0     1.0     1.0
+    #|
+    #|[CONTROLS]
+    #|LINK PMP_M CLOSED AT TIME 4:00
+    #|LINK PMP_2 CLOSED AT TIME 4:00
+    #|LINK PMP_F CLOSED AT TIME 4:00
+    #|LINK PMP_L CLOSED AT TIME 4:00
+    #|
+    #|[ENERGY]
+    #|PUMP    PMP_M   EFFICIENCY  EFF1
+    #|PUMP    PMP_2   EFFICIENCY  EFF1
+    #|PUMP    PMP_F   EFFICIENCY  EFF1
+    #|PUMP    PMP_L   EFFICIENCY  EFF1
+    #|GLOBAL  PRICE   0.15
+    #|
+    #|[QUALITY]
+    #|R1      0.0
+    #|T_MIX   0.0
+    #|T_2C    0.0
+    #|T_FIFO  0.0
+    #|T_LIFO  0.0
+    #|
+    #|[SOURCES]
+    #|;Source sets supply reservoir fresh-water chlorine to 2.0 mg/L
+    #|R1      CONCEN  2.0     P_SRC
+    #|
+    #|[MIXING]
+    #|T_MIX   MIXED
+    #|T_2C    2COMP   0.25
+    #|T_FIFO  FIFO
+    #|T_LIFO  LIFO
+    #|
+    #|[REACTIONS]
+    #|GLOBAL  BULK    0.0
+    #|GLOBAL  WALL    0.0
+    #|
+    #|[TIMES]
+    #|Duration            8:00
+    #|Hydraulic Timestep  1:00
+    #|Quality Timestep    0:05
+    #|Pattern Timestep    1:00
+    #|
+    #|[OPTIONS]
+    #|Units     LPS
+    #|Headloss  H-W
+    #|Quality   Chlorine mg/L
+    #|Trials    80
+    #|Accuracy  0.000001
+    #|
+    #|[COORDINATES]
+    #|R1      0.0     100.0
+    #|J_M     140.0   160.0
+    #|J_2     140.0   120.0
+    #|J_F     140.0   80.0
+    #|J_L     140.0   40.0
+    #|T_MIX   280.0   160.0
+    #|T_2C    280.0   120.0
+    #|T_FIFO  280.0   80.0
+    #|T_LIFO  280.0   40.0
+    #|
+    #|[END]
+  inp
+}
+
+///|
+/// Generate a scalable `rows x cols` looped municipal water distribution grid with an active
+/// inlet PRV (`55 m`) to exercise the Approximate Minimum-Degree Sparse LU solver (`dim = rows*cols + 1`).
+pub fn benchmark_grid_inp(rows : Int32, cols : Int32) -> String {
+  let sb = StringBuilder()
+  sb.write_string("[TITLE]\n")
+  sb.write_string(
+    "Looped Municipal Grid " +
+    rows.to_string() +
+    "x" +
+    cols.to_string() +
+    " with Active Inlet PRV (Sparse LU Benchmark)\n\n",
+  )
+  sb.write_string("[JUNCTIONS]\n;ID\tElev\tDemand\n")
+  for r in 0..<rows {
+    for c in 0..<cols {
+      let id = "N_" + r.to_string() + "_" + c.to_string()
+      let elev = 10.0 + 0.5 * (r + c).to_double()
+      sb.write_string(id + "\t" + elev.to_string() + "\t1.0\n")
+    }
+  }
+  sb.write_string("\n[RESERVOIRS]\nR0\t85.0\n")
+  sb.write_string(
+    "\n[PIPES]\n;ID\tNode1\tNode2\tLength\tDiam\tRough\tMinor\tStatus\n",
+  )
+  for r in 0..<rows {
+    for c in 0..<cols {
+      let cur = "N_" + r.to_string() + "_" + c.to_string()
+      if c + 1 < cols {
+        let right = "N_" + r.to_string() + "_" + (c + 1).to_string()
+        sb.write_string(
+          "PH_" +
+          r.to_string() +
+          "_" +
+          c.to_string() +
+          "\t" +
+          cur +
+          "\t" +
+          right +
+          "\t150.0\t200.0\t130.0\t0.0\tOpen\n",
+        )
+      }
+      if r + 1 < rows {
+        let down = "N_" + (r + 1).to_string() + "_" + c.to_string()
+        sb.write_string(
+          "PV_" +
+          r.to_string() +
+          "_" +
+          c.to_string() +
+          "\t" +
+          cur +
+          "\t" +
+          down +
+          "\t150.0\t200.0\t130.0\t0.0\tOpen\n",
+        )
+      }
+    }
+  }
+  sb.write_string("\n[VALVES]\nV_PRV\tR0\tN_0_0\t400.0\tPRV\t55.0\t0.0\n")
+  sb.write_string(
+    "\n[OPTIONS]\nUnits\tLPS\nHeadloss\tH-W\nTrials\t80\nAccuracy\t0.0000001\n\n[END]\n",
+  )
+  sb.to_string()
+}
+
+///|
+/// 10x10 looped municipal grid (101 nodes, 181 links, active PRV) exercising sparse LU.
+pub fn benchmark_grid_10x10_inp() -> String {
+  benchmark_grid_inp(10, 10)
+}
+
+///|
 /// Parse and return a named built-in benchmark network:
 /// `"two_loop"`, `"net1"`, `"hanoi"`, `"prv_darcy"`, `"three_reservoir"`,
-/// `"pda_gpv"`, or `"rules_tariff"`.
+/// `"pda_gpv"`, `"rules_tariff"`, `"tank_mixing"`, or `"grid_10x10"`.
 pub fn load_benchmark(name : String) -> Result[Network, EpanetError] {
   match name {
     "two_loop" => Network::from_inp(benchmark_two_loop_inp())
@@ -497,6 +684,8 @@ pub fn load_benchmark(name : String) -> Result[Network, EpanetError] {
     "three_reservoir" => Network::from_inp(benchmark_three_reservoir_inp())
     "pda_gpv" => Network::from_inp(benchmark_pda_gpv_inp())
     "rules_tariff" => Network::from_inp(benchmark_rules_tariff_inp())
+    "tank_mixing" => Network::from_inp(benchmark_tank_mixing_inp())
+    "grid_10x10" => Network::from_inp(benchmark_grid_10x10_inp())
     _ => Err(UnknownElement("benchmark: " + name))
   }
 }
