@@ -369,6 +369,55 @@ pub fn pump_shutoff_head_ft(curve : FittedPumpCurve, speed : Double) -> Double {
 }
 
 ///|
+/// Evaluate pump wire-to-water efficiency fraction in `(0, 1]` at flow `q_cfs` and relative speed `speed`.
+/// When `efficiency_curve_id` is `Some(cid)`, performs EPANET 2.2 piecewise-linear interpolation on
+/// `(Q_ref, eff_pct)` with affinity-law speed scaling (`Q_ref = |Q| / speed`), clamped to curve endpoints.
+pub fn eval_pump_efficiency(
+  q_cfs : Double,
+  speed : Double,
+  base_eff : Double,
+  efficiency_curve_id : String?,
+  curves : Array[Curve],
+  units : FlowUnit,
+) -> Double {
+  match efficiency_curve_id {
+    None => base_eff.max(0.01).min(1.0)
+    Some(cid) => {
+      for c in curves {
+        if c.id == cid && c.points.length() > 0 {
+          let spd = if speed > 1.0e-9 { speed } else { 1.0 }
+          let q_u = cfs_to_flow(q_cfs.abs() / spd, units)
+          let pts = c.points
+          let n = pts.length()
+          let eff_pct = if n == 1 || q_u <= pts[0].x {
+            pts[0].y
+          } else if q_u >= pts[n - 1].x {
+            pts[n - 1].y
+          } else {
+            let mut val = pts[0].y
+            for i in 0..<(n - 1) {
+              if q_u >= pts[i].x && q_u <= pts[i + 1].x {
+                let dx = pts[i + 1].x - pts[i].x
+                let frac = if dx.abs() > 1.0e-12 {
+                  (q_u - pts[i].x) / dx
+                } else {
+                  0.0
+                }
+                val = pts[i].y + frac * (pts[i + 1].y - pts[i].y)
+                break
+              }
+            }
+            val
+          }
+          return (eff_pct / 100.0).max(0.01).min(1.0)
+        }
+      }
+      base_eff.max(0.01).min(1.0)
+    }
+  }
+}
+
+///|
 /// Evaluate open minor-loss valve headloss: `h = (K / (2*g*A^2)) * |Q| * Q` (plus small linear floor).
 pub fn eval_minor_loss_valve(
   q_cfs : Double,

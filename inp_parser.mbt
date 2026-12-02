@@ -504,6 +504,7 @@ fn parse_inp_inner(
   let curves : Array[Curve] = []
   let controls : Array[SimpleControl] = []
   let rules : Array[OperationalRule] = []
+  let sources : Array[QualitySource] = []
   let mut cur_rule : OperationalRule? = None
   let mut rule_phase = 0 // 0=none, 1=premise, 2=then, 3=else
   let mut opts = SimulationOptions::default()
@@ -512,10 +513,12 @@ fn parse_inp_inner(
   let emitters : Array[(String, Double, Int32)] = []
   let status_overrides : Array[(String, String, Int32)] = []
   let init_qualities : Array[(String, Double, Int32)] = []
+  let tank_mix_overrides : Array[(String, TankMixingModel, Int32)] = []
+  let tank_bulk_overrides : Array[(String, Double, Int32)] = []
   let coords : Array[(String, Double, Double)] = []
   let pipe_bulk_overrides : Array[(String, Double, Int32)] = []
   let pipe_wall_overrides : Array[(String, Double, Int32)] = []
-  let pump_eff_overrides : Array[(String, Double, Int32)] = []
+  let pump_eff_raw_overrides : Array[(String, String, Int32)] = []
   let pump_price_overrides : Array[(String, Double, Int32)] = []
   let pump_pat_overrides : Array[(String, String, Int32)] = []
   let extra_demands : Array[(String, Double, String?, Int32)] = []
@@ -627,6 +630,8 @@ fn parse_inp_inner(
           min_volume: min_vol,
           volume_curve_id: vol_curve,
           can_overflow,
+          mixing_model: Mixed,
+          bulk_coeff: None,
           initial_quality: 0.0,
           x: None,
           y: None,
@@ -720,6 +725,7 @@ fn parse_inp_inner(
               speed_pattern_id: speed_pat,
               initial_status: Open,
               efficiency: opts.pump_efficiency,
+              efficiency_curve_id: None,
               energy_price: None,
               energy_pattern_id: None,
             })
@@ -894,7 +900,17 @@ fn parse_inp_inner(
       }
       "REACTIONS" => {
         let k0 = ascii_upper(toks[0])
-        if k0 == "GLOBAL" && toks.length() >= 3 {
+        if k0 == "ORDER" && toks.length() >= 3 {
+          let k1 = ascii_upper(toks[1])
+          let v = parse_f64_strict(toks[2], line_no, section, "reaction_order")
+          if k1 == "BULK" {
+            opts = { ..opts, bulk_reaction_order: v, }
+          } else if k1 == "WALL" {
+            opts = { ..opts, wall_reaction_order: v, }
+          } else if k1 == "TANK" {
+            opts = { ..opts, tank_reaction_order: v, }
+          }
+        } else if k0 == "GLOBAL" && toks.length() >= 3 {
           let k1 = ascii_upper(toks[1])
           let v = parse_f64_strict(toks[2], line_no, section, "reaction_coeff")
           if k1 == "BULK" {
@@ -902,13 +918,102 @@ fn parse_inp_inner(
           } else if k1 == "WALL" {
             opts = { ..opts, global_wall_coeff: v, }
           }
+        } else if k0 == "LIMITING" &&
+          toks.length() >= 3 &&
+          ascii_upper(toks[1]) == "POTENTIAL" {
+          let v = parse_f64_strict(
+            toks[2],
+            line_no,
+            section,
+            "LIMITING POTENTIAL",
+          )
+          opts = { ..opts, limiting_potential: v, }
+        } else if k0 == "ROUGHNESS" &&
+          toks.length() >= 3 &&
+          ascii_upper(toks[1]) == "CORRELATION" {
+          let v = parse_f64_strict(
+            toks[2],
+            line_no,
+            section,
+            "ROUGHNESS CORRELATION",
+          )
+          opts = { ..opts, roughness_correlation: v, }
         } else if k0 == "BULK" && toks.length() >= 3 {
           let v = parse_f64_strict(toks[2], line_no, section, "pipe_bulk_coeff")
           pipe_bulk_overrides.push((toks[1], v, line_no))
         } else if k0 == "WALL" && toks.length() >= 3 {
           let v = parse_f64_strict(toks[2], line_no, section, "pipe_wall_coeff")
           pipe_wall_overrides.push((toks[1], v, line_no))
+        } else if k0 == "TANK" && toks.length() >= 3 {
+          let v = parse_f64_strict(toks[2], line_no, section, "tank_bulk_coeff")
+          tank_bulk_overrides.push((toks[1], v, line_no))
         }
+      }
+      "SOURCES" => {
+        if toks.length() < 3 {
+          raise Bad(
+            line_no, section, "source entry requires node ID, type (CONCEN/MASS/FLOWPACED/SETPOINT), and strength",
+          )
+        }
+        let nid = toks[0]
+        let stype = match ascii_upper(toks[1]) {
+          "CONCEN" => Concen
+          "MASS" => Mass
+          "FLOWPACED" => FlowPaced
+          "SETPOINT" => Setpoint
+          _ =>
+            raise Bad(
+              line_no,
+              section,
+              "unsupported [SOURCES] type: " + toks[1],
+            )
+        }
+        let strength = parse_f64_strict(
+          toks[2],
+          line_no,
+          section,
+          "source_strength",
+        )
+        let pat = if toks.length() >= 4 { Some(toks[3]) } else { None }
+        sources.push({
+          node_id: nid,
+          source_type: stype,
+          strength,
+          pattern_id: pat,
+        })
+      }
+      "MIXING" => {
+        if toks.length() < 2 {
+          raise Bad(
+            line_no, section, "mixing entry requires tank ID and mixing model (MIXED/2COMP/FIFO/LIFO)",
+          )
+        }
+        let tid = toks[0]
+        let model = match ascii_upper(toks[1]) {
+          "MIXED" => Mixed
+          "2COMP" => {
+            let frac = if toks.length() >= 3 {
+              parse_f64_strict(toks[2], line_no, section, "mixing_fraction")
+            } else {
+              1.0
+            }
+            if frac <= 0.0 || frac > 1.0 {
+              raise Bad(
+                line_no, section, "2COMP mixing fraction must be in (0, 1]",
+              )
+            }
+            TwoComp(frac)
+          }
+          "FIFO" => Fifo
+          "LIFO" => Lifo
+          _ =>
+            raise Bad(
+              line_no,
+              section,
+              "unsupported [MIXING] model: " + toks[1],
+            )
+        }
+        tank_mix_overrides.push((tid, model, line_no))
       }
       "ENERGY" => {
         let k0 = ascii_upper(toks[0])
@@ -940,16 +1045,8 @@ fn parse_inp_inner(
           let pid = toks[1]
           let param = ascii_upper(toks[2])
           if param == "EFFICIENCY" {
-            let eff_pct = parse_f64_strict(
-              toks[3],
-              line_no,
-              section,
-              "PUMP EFFICIENCY",
-            )
-            if eff_pct <= 0.0 || eff_pct > 100.0 {
-              raise Bad(line_no, section, "pump efficiency must be in (0, 100]")
-            }
-            pump_eff_overrides.push((pid, eff_pct / 100.0, line_no))
+            // Defer resolution until after [CURVES] is parsed so numeric curve IDs work in any section order
+            pump_eff_raw_overrides.push((pid, toks[3], line_no))
           } else if param == "PRICE" {
             let pr = parse_f64_strict(toks[3], line_no, section, "PUMP PRICE")
             pump_price_overrides.push((pid, pr, line_no))
@@ -1184,14 +1281,8 @@ fn parse_inp_inner(
           let y = parse_f64_strict(toks[2], line_no, section, "coord_y")
           coords.push((toks[0], x, y))
         }
-      // Ignored non-hydraulic display/metadata sections standard in EPANET .inp files
-      "TAGS"
-      | "SOURCES"
-      | "MIXING"
-      | "REPORT"
-      | "VERTICES"
-      | "LABELS"
-      | "BACKDROP" => ()
+      // Non-hydraulic display/metadata sections standard in EPANET 2.2 .inp files
+      "TAGS" | "REPORT" | "VERTICES" | "LABELS" | "BACKDROP" => ()
       _ =>
         raise Bad(
           line_no, section, "unrecognized or missing section header before line",
@@ -1207,12 +1298,39 @@ fn parse_inp_inner(
   for i in 0..<pumps.length() {
     pumps[i] = { ..pumps[i], efficiency: opts.pump_efficiency, }
   }
-  for entry in pump_eff_overrides {
-    let (pid, eff, lno) = entry
+  for entry in pump_eff_raw_overrides {
+    let (pid, raw_val, lno) = entry
     let mut found = false
     for i in 0..<pumps.length() {
       if pumps[i].id == pid {
-        pumps[i] = { ..pumps[i], efficiency: eff, }
+        match find_curve_idx(curves, raw_val) {
+          Some(_) =>
+            pumps[i] = { ..pumps[i], efficiency_curve_id: Some(raw_val), }
+          None => {
+            let parsed_num : Double? = try {
+              let v = @strings.parse_double(raw_val)
+              if v.is_finite() {
+                Some(v)
+              } else {
+                None
+              }
+            } catch {
+              _ => None
+            }
+            match parsed_num {
+              Some(eff_pct) => {
+                if eff_pct <= 0.0 || eff_pct > 100.0 {
+                  raise Bad(
+                    lno, "ENERGY", "pump efficiency must be in (0, 100]",
+                  )
+                }
+                pumps[i] = { ..pumps[i], efficiency: eff_pct / 100.0, }
+              }
+              None =>
+                pumps[i] = { ..pumps[i], efficiency_curve_id: Some(raw_val), }
+            }
+          }
+        }
         found = true
         break
       }
@@ -1414,6 +1532,34 @@ fn parse_inp_inner(
       raise Bad(lno, "REACTIONS", "unknown pipe ID in WALL reaction: " + pid)
     }
   }
+  for entry in tank_bulk_overrides {
+    let (tid, v, lno) = entry
+    let mut found = false
+    for i in 0..<tanks.length() {
+      if tanks[i].id == tid {
+        tanks[i] = { ..tanks[i], bulk_coeff: Some(v), }
+        found = true
+        break
+      }
+    }
+    if !found {
+      raise Bad(lno, "REACTIONS", "unknown tank ID in TANK reaction: " + tid)
+    }
+  }
+  for entry in tank_mix_overrides {
+    let (tid, model, lno) = entry
+    let mut found = false
+    for i in 0..<tanks.length() {
+      if tanks[i].id == tid {
+        tanks[i] = { ..tanks[i], mixing_model: model, }
+        found = true
+        break
+      }
+    }
+    if !found {
+      raise Bad(lno, "MIXING", "unknown tank ID in [MIXING]: " + tid)
+    }
+  }
 
   // Apply deferred [COORDINATES]
   for entry in coords {
@@ -1458,6 +1604,7 @@ fn parse_inp_inner(
     curves,
     controls,
     rules,
+    sources,
     options: opts,
   })
 }

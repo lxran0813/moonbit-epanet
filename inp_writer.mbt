@@ -246,7 +246,12 @@ pub fn Network::to_inp(self : Network) -> String {
     self.options.demand_charge != 0.0 ||
     self.pumps
     .iter()
-    .any(fn(p) { p.energy_price is Some(_) || p.energy_pattern_id is Some(_) })
+    .any(fn(p) {
+      p.efficiency_curve_id is Some(_) ||
+      p.efficiency != self.options.pump_efficiency ||
+      p.energy_price is Some(_) ||
+      p.energy_pattern_id is Some(_)
+    })
   if has_energy {
     sb.write_string("\n[ENERGY]\n")
     sb.write_string(
@@ -268,6 +273,17 @@ pub fn Network::to_inp(self : Network) -> String {
       )
     }
     for p in self.pumps {
+      if p.efficiency_curve_id is Some(cid) {
+        sb.write_string("PUMP\t" + p.id + "\tEFFICIENCY\t" + cid + "\n")
+      } else if (p.efficiency - self.options.pump_efficiency).abs() > 1.0e-12 {
+        sb.write_string(
+          "PUMP\t" +
+          p.id +
+          "\tEFFICIENCY\t" +
+          (p.efficiency * 100.0).to_string() +
+          "\n",
+        )
+      }
       if p.energy_price is Some(pr) {
         sb.write_string("PUMP\t" + p.id + "\tPRICE\t" + pr.to_string() + "\n")
       }
@@ -301,9 +317,65 @@ pub fn Network::to_inp(self : Network) -> String {
     }
   }
 
-  if self.options.global_bulk_coeff != 0.0 ||
-    self.options.global_wall_coeff != 0.0 {
+  if self.sources.length() > 0 {
+    sb.write_string("\n[SOURCES]\n;Node\tType\tQuality\tPattern\n")
+    for src in self.sources {
+      sb.write_string(
+        src.node_id +
+        "\t" +
+        src.source_type.to_inp_name() +
+        "\t" +
+        src.strength.to_string(),
+      )
+      if src.pattern_id is Some(pid) {
+        sb.write_string("\t" + pid)
+      }
+      sb.write_string("\n")
+    }
+  }
+
+  let has_mixing = self.tanks.iter().any(fn(t) { t.mixing_model != Mixed })
+  if has_mixing {
+    sb.write_string("\n[MIXING]\n;Tank\tModel\tFraction\n")
+    for t in self.tanks {
+      match t.mixing_model {
+        Mixed => ()
+        TwoComp(frac) =>
+          sb.write_string(t.id + "\t2COMP\t" + frac.to_string() + "\n")
+        Fifo => sb.write_string(t.id + "\tFIFO\n")
+        Lifo => sb.write_string(t.id + "\tLIFO\n")
+      }
+    }
+  }
+
+  let has_reactions = self.options.global_bulk_coeff != 0.0 ||
+    self.options.global_wall_coeff != 0.0 ||
+    self.options.bulk_reaction_order != 1.0 ||
+    self.options.wall_reaction_order != 1.0 ||
+    self.options.tank_reaction_order != 1.0 ||
+    self.options.limiting_potential != 0.0 ||
+    self.options.roughness_correlation != 0.0 ||
+    self.pipes
+    .iter()
+    .any(fn(p) { p.bulk_coeff is Some(_) || p.wall_coeff is Some(_) }) ||
+    self.tanks.iter().any(fn(t) { t.bulk_coeff is Some(_) })
+  if has_reactions {
     sb.write_string("\n[REACTIONS]\n")
+    if self.options.bulk_reaction_order != 1.0 {
+      sb.write_string(
+        "ORDER BULK\t" + self.options.bulk_reaction_order.to_string() + "\n",
+      )
+    }
+    if self.options.wall_reaction_order != 1.0 {
+      sb.write_string(
+        "ORDER WALL\t" + self.options.wall_reaction_order.to_string() + "\n",
+      )
+    }
+    if self.options.tank_reaction_order != 1.0 {
+      sb.write_string(
+        "ORDER TANK\t" + self.options.tank_reaction_order.to_string() + "\n",
+      )
+    }
     if self.options.global_bulk_coeff != 0.0 {
       sb.write_string(
         "GLOBAL BULK\t" + self.options.global_bulk_coeff.to_string() + "\n",
@@ -314,12 +386,31 @@ pub fn Network::to_inp(self : Network) -> String {
         "GLOBAL WALL\t" + self.options.global_wall_coeff.to_string() + "\n",
       )
     }
+    if self.options.limiting_potential != 0.0 {
+      sb.write_string(
+        "LIMITING POTENTIAL\t" +
+        self.options.limiting_potential.to_string() +
+        "\n",
+      )
+    }
+    if self.options.roughness_correlation != 0.0 {
+      sb.write_string(
+        "ROUGHNESS CORRELATION\t" +
+        self.options.roughness_correlation.to_string() +
+        "\n",
+      )
+    }
     for p in self.pipes {
       if p.bulk_coeff is Some(kb) {
         sb.write_string("BULK\t" + p.id + "\t" + kb.to_string() + "\n")
       }
       if p.wall_coeff is Some(kw) {
         sb.write_string("WALL\t" + p.id + "\t" + kw.to_string() + "\n")
+      }
+    }
+    for t in self.tanks {
+      if t.bulk_coeff is Some(kb) {
+        sb.write_string("TANK\t" + t.id + "\t" + kb.to_string() + "\n")
       }
     }
   }

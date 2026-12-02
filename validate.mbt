@@ -127,6 +127,18 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
         ),
       )
     }
+    match t.mixing_model {
+      TwoComp(frac) =>
+        if frac <= 0.0 || frac > 1.0 || !frac.is_finite() {
+          return Err(
+            ValidationError(
+              "INVALID_TANK_MIXING",
+              "2COMP mixing fraction must be in (0, 1]: " + t.id,
+            ),
+          )
+        }
+      _ => ()
+    }
     node_ids[t.id] = TankNode
   }
 
@@ -355,6 +367,46 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
         ),
       )
     }
+    if p.energy_pattern_id is Some(pid) && !pattern_ids.contains(pid) {
+      return Err(
+        ValidationError(
+          "UNKNOWN_PATTERN",
+          "pump " + p.id + " references unknown energy pattern: " + pid,
+        ),
+      )
+    }
+    if p.efficiency_curve_id is Some(cid) {
+      match curve_map.get(cid) {
+        None =>
+          return Err(
+            ValidationError(
+              "UNKNOWN_CURVE",
+              "pump " + p.id + " references unknown efficiency curve: " + cid,
+            ),
+          )
+        Some(c) =>
+          for k in 0..<c.points.length() {
+            if c.points[k].y <= 0.0 ||
+              c.points[k].y > 100.0 ||
+              !c.points[k].y.is_finite() {
+              return Err(
+                ValidationError(
+                  "INVALID_EFFICIENCY_CURVE",
+                  "pump efficiency curve values must be in (0, 100]: " + cid,
+                ),
+              )
+            }
+            if k > 0 && c.points[k].x <= c.points[k - 1].x {
+              return Err(
+                ValidationError(
+                  "INVALID_EFFICIENCY_CURVE",
+                  "pump efficiency curve flows must strictly increase: " + cid,
+                ),
+              )
+            }
+          }
+      }
+    }
     link_ids[p.id] = PumpLink
   }
 
@@ -493,6 +545,51 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
         }
       AtTime(_) | AtClockTime(_) => ()
     }
+  }
+
+  // Validate [SOURCES] references and reaction options
+  for src in self.sources {
+    if !node_ids.contains(src.node_id) {
+      return Err(
+        ValidationError(
+          "UNKNOWN_SOURCE_NODE",
+          "[SOURCES] references unknown node: " + src.node_id,
+        ),
+      )
+    }
+    if src.strength < 0.0 || !src.strength.is_finite() {
+      return Err(
+        ValidationError(
+          "INVALID_SOURCE_STRENGTH",
+          "[SOURCES] strength must be finite and >= 0 on node: " + src.node_id,
+        ),
+      )
+    }
+    if src.pattern_id is Some(pid) && !pattern_ids.contains(pid) {
+      return Err(
+        ValidationError(
+          "UNKNOWN_PATTERN",
+          "[SOURCES] on node " +
+          src.node_id +
+          " references unknown pattern: " +
+          pid,
+        ),
+      )
+    }
+  }
+  if self.options.wall_reaction_order != 0.0 &&
+    self.options.wall_reaction_order != 1.0 {
+    return Err(
+      ValidationError("INVALID_REACTION_ORDER", "ORDER WALL must be 0 or 1"),
+    )
+  }
+  if self.options.limiting_potential < 0.0 ||
+    !self.options.limiting_potential.is_finite() {
+    return Err(
+      ValidationError(
+        "INVALID_LIMITING_POTENTIAL", "LIMITING POTENTIAL must be finite and >= 0",
+      ),
+    )
   }
 
   // Validate trace source if Trace mode
