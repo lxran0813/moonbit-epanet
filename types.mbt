@@ -134,6 +134,25 @@ pub(all) struct TimePattern {
 }
 
 ///|
+/// EPANET 2.2 `[TIMES] STATISTIC` time-series post-processing mode.
+#derive(Debug, Eq, ToJson)
+pub(all) enum TimeStatistic {
+  StatNone
+  StatAverage
+  StatMinimum
+  StatMaximum
+  StatRange
+}
+
+///|
+/// Single demand category entry from EPANET 2.2 `[DEMANDS]`.
+#derive(Debug, Eq, ToJson)
+pub(all) struct DemandCategory {
+  base_demand : Double
+  pattern_id : String?
+}
+
+///|
 /// Demand junction node.
 #derive(Debug, Eq, ToJson)
 pub(all) struct Junction {
@@ -141,6 +160,7 @@ pub(all) struct Junction {
   elevation : Double
   base_demand : Double
   pattern_id : String?
+  demand_categories : Array[DemandCategory]
   emitter_coeff : Double
   initial_quality : Double
   x : Double?
@@ -343,6 +363,7 @@ pub(all) struct SimulationOptions {
   specific_gravity : Double
   viscosity : Double
   trials : Int32
+  unbalanced_continue : Int32 // 0 = STOP, >0 = CONTINUE extra damped trials
   accuracy : Double
   demand_multiplier : Double
   emitter_exponent : Double
@@ -355,6 +376,7 @@ pub(all) struct SimulationOptions {
   report_timestep_sec : Int32
   report_start_sec : Int32
   start_clocktime_sec : Int32
+  statistic : TimeStatistic
   quality_mode : QualityMode
   global_bulk_coeff : Double // 1/day
   global_wall_coeff : Double // ft/day or m/day (1st order) or mass/area/day (0th order)
@@ -499,6 +521,7 @@ pub(all) struct PumpEnergySummary {
 #derive(Debug, Eq, ToJson)
 pub(all) struct EpsSummary {
   step_count : Int32
+  event_step_count : Int32
   all_converged : Bool
   all_certified : Bool
   min_pressure : Double
@@ -512,6 +535,39 @@ pub(all) struct EpsSummary {
   total_pump_energy_kwh : Double
   total_energy_cost : Double
   pump_energy : Array[PumpEnergySummary]
+}
+
+///|
+/// Aggregated node metric across EPS reporting snapshots (`[TIMES] STATISTIC`).
+#derive(Debug, Eq, ToJson)
+pub(all) struct NodeStatisticEntry {
+  id : String
+  kind : NodeKind
+  demand : Double
+  head : Double
+  pressure : Double
+}
+
+///|
+/// Aggregated link metric across EPS reporting snapshots (`[TIMES] STATISTIC`).
+#derive(Debug, Eq, ToJson)
+pub(all) struct LinkStatisticEntry {
+  id : String
+  kind : LinkKind
+  flow : Double
+  velocity : Double
+  headloss : Double
+}
+
+///|
+/// Post-processed EPS time-series statistics report (`AVERAGE`, `MINIMUM`, `MAXIMUM`, `RANGE`).
+#derive(Debug, Eq, ToJson)
+pub(all) struct EpsStatisticsReport {
+  statistic : TimeStatistic
+  units : FlowUnit
+  snapshot_count : Int32
+  nodes : Array[NodeStatisticEntry]
+  links : Array[LinkStatisticEntry]
 }
 
 ///|
@@ -658,6 +714,7 @@ pub fn SimulationOptions::default() -> SimulationOptions {
     specific_gravity: 1.0,
     viscosity: 1.0,
     trials: 80,
+    unbalanced_continue: 0,
     accuracy: 0.000001,
     demand_multiplier: 1.0,
     emitter_exponent: 0.5,
@@ -670,6 +727,7 @@ pub fn SimulationOptions::default() -> SimulationOptions {
     report_timestep_sec: 3600,
     report_start_sec: 0,
     start_clocktime_sec: 0,
+    statistic: StatNone,
     quality_mode: None,
     global_bulk_coeff: 0.0,
     global_wall_coeff: 0.0,

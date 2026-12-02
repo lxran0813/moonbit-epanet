@@ -37,6 +37,7 @@ pub(all) struct SolveOverrides {
   tank_heads_ft : Map[String, Double]
   reservoir_head_mult : Map[String, Double]
   demand_mult_by_node : Map[String, Double]
+  demand_override_by_node : Map[String, Double]
   link_status_override : Map[String, LinkStatus]
   link_setting_override : Map[String, Double]
   pump_speed_mult : Map[String, Double]
@@ -50,6 +51,7 @@ pub fn SolveOverrides::none() -> SolveOverrides {
     tank_heads_ft: Map([]),
     reservoir_head_mult: Map([]),
     demand_mult_by_node: Map([]),
+    demand_override_by_node: Map([]),
     link_status_override: Map([]),
     link_setting_override: Map([]),
     pump_speed_mult: Map([]),
@@ -90,16 +92,34 @@ pub fn Network::pattern_multiplier_at(
 }
 
 ///|
+/// Evaluate total patterned junction demand (in user flow units, before global `demand_multiplier`)
+/// at elapsed time `time_sec`, honoring multi-category `[DEMANDS]` with independent `[PATTERNS]`.
+pub fn Network::junction_demand_at(
+  self : Network,
+  j : Junction,
+  time_sec : Int32,
+) -> Double {
+  if j.demand_categories.length() == 0 {
+    return j.base_demand * self.pattern_multiplier_at(j.pattern_id, time_sec)
+  }
+  let mut total = 0.0
+  for cat in j.demand_categories {
+    total += cat.base_demand *
+      self.pattern_multiplier_at(cat.pattern_id, time_sec)
+  }
+  total
+}
+
+///|
 /// Solve steady-state hydraulics using the Todini-Pilati Global Gradient Algorithm (GGA)
 /// with exact augmented-system Lagrange enforcement for active PRV/PSV control valves.
 pub fn Network::solve_steady_state(
   self : Network,
 ) -> Result[HydraulicSnapshot, EpanetError] {
   let overrides = SolveOverrides::none()
-  // Apply t=0 pattern multipliers so steady-state respects [PATTERNS] and default pattern
+  // Apply t=0 pattern multipliers (including multi-category [DEMANDS])
   for j in self.junctions {
-    let m = self.pattern_multiplier_at(j.pattern_id, 0)
-    overrides.demand_mult_by_node[j.id] = m
+    overrides.demand_override_by_node[j.id] = self.junction_demand_at(j, 0)
   }
   for r in self.reservoirs {
     let m = match r.head_pattern_id {
@@ -136,15 +156,21 @@ pub fn Network::solve_with_overrides(
   let nodes : Array[InternalNode] = []
   let node_index : Map[String, Int32] = Map([])
   for j in self.junctions {
-    let pat_m = match ov.demand_mult_by_node.get(j.id) {
+    let patterned_d = match ov.demand_override_by_node.get(j.id) {
       Some(v) => v
-      None => 1.0
+      None => {
+        let pat_m = match ov.demand_mult_by_node.get(j.id) {
+          Some(v) => v
+          None => 1.0
+        }
+        j.base_demand * pat_m
+      }
     }
     let extra_u = match ov.extra_demand_user.get(j.id) {
       Some(v) => v
       None => 0.0
     }
-    let d_user = j.base_demand * opts.demand_multiplier * pat_m + extra_u
+    let d_user = patterned_d * opts.demand_multiplier + extra_u
     let idx = nodes.length()
     node_index[j.id] = idx
     nodes.push({
@@ -438,8 +464,9 @@ pub fn Network::solve_with_overrides(
     }
   }
 
-  // GGA outer iteration loop
-  let max_trials = if opts.trials < 10 { 10 } else { opts.trials }
+  // GGA outer iteration loop (honors [OPTIONS] UNBALANCED CONTINUE N extra damped trials)
+  let base_trials = if opts.trials < 10 { 10 } else { opts.trials }
+  let max_trials = base_trials + opts.unbalanced_continue.max(0)
   let mut converged = false
   let mut iters_done : Int32 = 0
   let mut rel_flow_change = 1.0
@@ -774,6 +801,7 @@ pub fn Network::solve_with_overrides(
         }
       }
     }
+    let mut cv_closed_this_iter = false
     for k in 0..<n_links {
       if fixed_closed[k] || fixed_open[k] {
         continue
@@ -789,6 +817,7 @@ pub fn Network::solve_with_overrides(
               (qn < -1.0e-7 || (qn.abs() < 1.0e-7 && hu < hv - 1.0e-6)) {
               statuses[k] = Closed
               new_flows[k] = 0.0
+              cv_closed_this_iter = true
               status_changed = true
             } else if statuses[k] == Closed && hu > hv + 1.0e-5 {
               statuses[k] = Open
@@ -822,7 +851,7 @@ pub fn Network::solve_with_overrides(
                   lk.minor_loss,
                 ).headloss_ft
               if statuses[k] == Active {
-                if qn < -1.0e-7 {
+                if !cv_closed_this_iter && qn < -1.0e-7 {
                   statuses[k] = Closed
                   new_flows[k] = 0.0
                   status_changed = true
@@ -831,7 +860,7 @@ pub fn Network::solve_with_overrides(
                   status_changed = true
                 }
               } else if statuses[k] == Open {
-                if qn < -1.0e-7 {
+                if !cv_closed_this_iter && qn < -1.0e-7 {
                   statuses[k] = Closed
                   new_flows[k] = 0.0
                   status_changed = true
@@ -854,7 +883,7 @@ pub fn Network::solve_with_overrides(
                   lk.minor_loss,
                 ).headloss_ft
               if statuses[k] == Active {
-                if qn < -1.0e-7 {
+                if !cv_closed_this_iter && qn < -1.0e-7 {
                   statuses[k] = Closed
                   new_flows[k] = 0.0
                   status_changed = true
@@ -863,7 +892,7 @@ pub fn Network::solve_with_overrides(
                   status_changed = true
                 }
               } else if statuses[k] == Open {
-                if qn < -1.0e-7 {
+                if !cv_closed_this_iter && qn < -1.0e-7 {
                   statuses[k] = Closed
                   new_flows[k] = 0.0
                   status_changed = true
@@ -923,8 +952,9 @@ pub fn Network::solve_with_overrides(
     }
     rel_flow_change = if sum_q > 1.0e-12 { sum_dq / sum_q } else { sum_dq }
 
-    // Mild damping if late iterations oscillate due to steep curves
-    let damp = if iter > 35 && rel_flow_change > opts.accuracy * 10.0 {
+    // Mild damping if late iterations oscillate due to steep curves or UNBALANCED CONTINUE phase
+    let damp = if iter > base_trials ||
+      (iter > 35 && rel_flow_change > opts.accuracy * 10.0) {
       0.55
     } else {
       1.0

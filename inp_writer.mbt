@@ -160,6 +160,22 @@ pub fn Network::to_inp(self : Network) -> String {
     }
   }
 
+  let has_multi_demands = self.junctions
+    .iter()
+    .any(fn(j) { j.demand_categories.length() > 0 })
+  if has_multi_demands {
+    sb.write_string("\n[DEMANDS]\n;Junction\tDemand\tPattern\n")
+    for j in self.junctions {
+      for cat in j.demand_categories {
+        sb.write_string(j.id + "\t" + cat.base_demand.to_string())
+        if cat.pattern_id is Some(pid) {
+          sb.write_string("\t" + pid)
+        }
+        sb.write_string("\n")
+      }
+    }
+  }
+
   if self.patterns.length() > 0 {
     sb.write_string("\n[PATTERNS]\n;ID\tMultipliers\n")
     for pat in self.patterns {
@@ -437,6 +453,9 @@ pub fn Network::to_inp(self : Network) -> String {
   sb.write_string(
     "Report Start\t" + format_hms(self.options.report_start_sec) + "\n",
   )
+  if self.options.statistic != StatNone {
+    sb.write_string("Statistic\t" + self.options.statistic.to_inp_name() + "\n")
+  }
 
   sb.write_string("\n[OPTIONS]\n")
   sb.write_string("Units\t" + self.options.units.to_inp_name() + "\n")
@@ -458,6 +477,13 @@ pub fn Network::to_inp(self : Network) -> String {
   )
   sb.write_string("Viscosity\t" + self.options.viscosity.to_string() + "\n")
   sb.write_string("Trials\t" + self.options.trials.to_string() + "\n")
+  if self.options.unbalanced_continue > 0 {
+    sb.write_string(
+      "Unbalanced\tContinue " +
+      self.options.unbalanced_continue.to_string() +
+      "\n",
+    )
+  }
   sb.write_string("Accuracy\t" + self.options.accuracy.to_string() + "\n")
   sb.write_string(
     "Demand Multiplier\t" + self.options.demand_multiplier.to_string() + "\n",

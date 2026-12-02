@@ -110,7 +110,9 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
         ValidationError("DUPLICATE_NODE_ID", "duplicate node ID: " + t.id),
       )
     }
-    if t.diameter <= 0.0 || !t.diameter.is_finite() {
+    if !t.diameter.is_finite() ||
+      t.diameter < 0.0 ||
+      (t.volume_curve_id is None && t.diameter <= 0.0) {
       return Err(
         ValidationError("INVALID_TANK", "tank diameter must be > 0: " + t.id),
       )
@@ -222,6 +224,24 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
           "junction " + j.id + " references unknown pattern: " + pid,
         ),
       )
+    }
+    for cat in j.demand_categories {
+      if !cat.base_demand.is_finite() {
+        return Err(
+          ValidationError(
+            "INVALID_DEMAND",
+            "non-finite demand category on junction: " + j.id,
+          ),
+        )
+      }
+      if cat.pattern_id is Some(pid) && !pattern_ids.contains(pid) {
+        return Err(
+          ValidationError(
+            "UNKNOWN_PATTERN",
+            "junction " + j.id + " [DEMANDS] references unknown pattern: " + pid,
+          ),
+        )
+      }
     }
   }
   for r in self.reservoirs {

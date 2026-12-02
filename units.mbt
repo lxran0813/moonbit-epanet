@@ -295,3 +295,15 @@ pub fn SourceType::to_inp_name(self : SourceType) -> String {
     Setpoint => "SETPOINT"
   }
 }
+
+///|
+/// Canonical EPANET `[TIMES] STATISTIC` keyword.
+pub fn TimeStatistic::to_inp_name(self : TimeStatistic) -> String {
+  match self {
+    StatNone => "NONE"
+    StatAverage => "AVERAGE"
+    StatMinimum => "MINIMUM"
+    StatMaximum => "MAXIMUM"
+    StatRange => "RANGE"
+  }
+}

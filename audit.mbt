@@ -315,7 +315,7 @@ pub fn Network::run_fire_flow_analysis(
   ) -> Result[(Double, Double, String), EpanetError] {
     let ov = SolveOverrides::none()
     for j in self.junctions {
-      ov.demand_mult_by_node[j.id] = self.pattern_multiplier_at(j.pattern_id, 0)
+      ov.demand_override_by_node[j.id] = self.junction_demand_at(j, 0)
     }
     for r in self.reservoirs {
       let m = match r.head_pattern_id {
@@ -462,7 +462,7 @@ pub fn Network::run_n1_contingency(
     }
     let ov = SolveOverrides::none()
     for j in self.junctions {
-      ov.demand_mult_by_node[j.id] = self.pattern_multiplier_at(j.pattern_id, 0)
+      ov.demand_override_by_node[j.id] = self.junction_demand_at(j, 0)
     }
     ov.link_status_override[p.id] = Closed
     match self.solve_with_overrides(ov) {

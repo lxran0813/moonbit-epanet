@@ -461,6 +461,15 @@ fn parse_rule_action(
 }
 
 ///|
+fn opt_id_tok(tok : String) -> String? {
+  if tok == "*" {
+    None
+  } else {
+    Some(tok)
+  }
+}
+
+///|
 fn find_pattern_idx(patterns : Array[TimePattern], id : String) -> Int32? {
   for i in 0..<patterns.length() {
     if patterns[i].id == id {
@@ -565,12 +574,13 @@ fn parse_inp_inner(
         } else {
           0.0
         }
-        let pat = if toks.length() >= 4 { Some(toks[3]) } else { None }
+        let pat = if toks.length() >= 4 { opt_id_tok(toks[3]) } else { None }
         junctions.push({
           id,
           elevation: elev,
           base_demand: demand,
           pattern_id: pat,
+          demand_categories: [],
           emitter_coeff: 0.0,
           initial_quality: 0.0,
           x: None,
@@ -583,7 +593,7 @@ fn parse_inp_inner(
         }
         let id = toks[0]
         let head = parse_f64_strict(toks[1], line_no, section, "head")
-        let pat = if toks.length() >= 3 { Some(toks[2]) } else { None }
+        let pat = if toks.length() >= 3 { opt_id_tok(toks[2]) } else { None }
         reservoirs.push({
           id,
           head,
@@ -704,7 +714,7 @@ fn parse_inp_inner(
             }
             "HEAD" => spec = Some(HeadCurve(val))
             "SPEED" => speed = parse_f64_strict(val, line_no, section, "SPEED")
-            "PATTERN" => speed_pat = Some(val)
+            "PATTERN" => speed_pat = opt_id_tok(val)
             _ =>
               raise Bad(
                 line_no,
@@ -783,7 +793,7 @@ fn parse_inp_inner(
           )
         }
         let q = parse_f64_strict(toks[1], line_no, section, "demand")
-        let pat = if toks.length() >= 3 { Some(toks[2]) } else { None }
+        let pat = if toks.length() >= 3 { opt_id_tok(toks[2]) } else { None }
         extra_demands.push((toks[0], q, pat, line_no))
       }
       "PATTERNS" => {
@@ -826,10 +836,17 @@ fn parse_inp_inner(
         status_overrides.push((toks[0], toks[1], line_no))
       }
       "CONTROLS" => {
-        // LINK <id> <OPEN|CLOSED|setting> IF NODE <nid> <ABOVE|BELOW> <val>
+        // LINK|PIPE|PUMP|VALVE <id> <OPEN|CLOSED|setting> IF NODE|TANK|JUNCTION <nid> <ABOVE|BELOW> <val>
         // LINK <id> <OPEN|CLOSED|setting> AT TIME <t>
         // LINK <id> <OPEN|CLOSED|setting> AT CLOCKTIME <t> [AM|PM]
-        if toks.length() < 6 || ascii_upper(toks[0]) != "LINK" {
+        let subj_kw = ascii_upper(toks[0])
+        if toks.length() < 6 ||
+          (
+            subj_kw != "LINK" &&
+            subj_kw != "PIPE" &&
+            subj_kw != "PUMP" &&
+            subj_kw != "VALVE"
+          ) {
           raise Bad(
             line_no, section, "expected 'LINK <id> <status/setting> IF/AT ...'",
           )
@@ -846,7 +863,13 @@ fn parse_inp_inner(
         }
         let kw3 = ascii_upper(toks[3])
         if kw3 == "IF" {
-          if toks.length() < 8 || ascii_upper(toks[4]) != "NODE" {
+          let node_kw = if toks.length() >= 5 {
+            ascii_upper(toks[4])
+          } else {
+            ""
+          }
+          if toks.length() < 8 ||
+            (node_kw != "NODE" && node_kw != "TANK" && node_kw != "JUNCTION") {
             raise Bad(
               line_no, section, "expected 'IF NODE <id> ABOVE|BELOW <value>'",
             )
@@ -974,7 +997,7 @@ fn parse_inp_inner(
           section,
           "source_strength",
         )
-        let pat = if toks.length() >= 4 { Some(toks[3]) } else { None }
+        let pat = if toks.length() >= 4 { opt_id_tok(toks[3]) } else { None }
         sources.push({
           node_id: nid,
           source_type: stype,
@@ -1034,7 +1057,7 @@ fn parse_inp_inner(
             let pr = parse_f64_strict(toks[2], line_no, section, "GLOBAL PRICE")
             opts = { ..opts, global_energy_price: pr, }
           } else if k1 == "PATTERN" {
-            opts = { ..opts, energy_price_pattern: Some(toks[2]), }
+            opts = { ..opts, energy_price_pattern: opt_id_tok(toks[2]), }
           }
         } else if k0 == "DEMAND" &&
           toks.length() >= 3 &&
@@ -1051,7 +1074,9 @@ fn parse_inp_inner(
             let pr = parse_f64_strict(toks[3], line_no, section, "PUMP PRICE")
             pump_price_overrides.push((pid, pr, line_no))
           } else if param == "PATTERN" {
-            pump_pat_overrides.push((pid, toks[3], line_no))
+            if opt_id_tok(toks[3]) is Some(pid_pat) {
+              pump_pat_overrides.push((pid, pid_pat, line_no))
+            }
           }
         }
       }
@@ -1065,6 +1090,21 @@ fn parse_inp_inner(
             toks, 1, line_no, section, "DURATION", false,
           )
           opts = { ..opts, duration_sec: sec, }
+        } else if k0 == "STATISTIC" {
+          let st = match ascii_upper(toks[1]) {
+            "NONE" => StatNone
+            "AVERAGE" | "AVERAGED" => StatAverage
+            "MINIMUM" => StatMinimum
+            "MAXIMUM" => StatMaximum
+            "RANGE" => StatRange
+            _ =>
+              raise Bad(
+                line_no,
+                section,
+                "unsupported [TIMES] STATISTIC: " + toks[1],
+              )
+          }
+          opts = { ..opts, statistic: st, }
         } else if toks.length() >= 3 {
           let pair = k0 + " " + ascii_upper(toks[1])
           match pair {
@@ -1134,6 +1174,24 @@ fn parse_inp_inner(
             let t = parse_i32_strict(toks[1], line_no, section, "TRIALS")
             opts = { ..opts, trials: t, }
           }
+          "UNBALANCED" => {
+            let u_mode = ascii_upper(toks[1])
+            if u_mode == "STOP" {
+              opts = { ..opts, unbalanced_continue: 0, }
+            } else if u_mode == "CONTINUE" {
+              let extra = if toks.length() >= 3 {
+                parse_i32_strict(
+                  toks[2],
+                  line_no,
+                  section,
+                  "UNBALANCED CONTINUE",
+                )
+              } else {
+                10
+              }
+              opts = { ..opts, unbalanced_continue: extra.max(1), }
+            }
+          }
           "ACCURACY" => {
             let a = parse_f64_strict(toks[1], line_no, section, "ACCURACY")
             opts = { ..opts, accuracy: a, }
@@ -1142,7 +1200,7 @@ fn parse_inp_inner(
             let v = parse_f64_strict(toks[1], line_no, section, "VISCOSITY")
             opts = { ..opts, viscosity: v, }
           }
-          "PATTERN" => opts = { ..opts, default_pattern: Some(toks[1]), }
+          "PATTERN" => opts = { ..opts, default_pattern: opt_id_tok(toks[1]), }
           "QUALITY" => {
             let qkind = ascii_upper(toks[1])
             if qkind == "NONE" {
@@ -1384,7 +1442,7 @@ fn parse_inp_inner(
     }
   }
 
-  // Apply deferred [DEMANDS] (replaces junction inline demand on first entry, accumulates if multiple)
+  // Apply deferred [DEMANDS] (replaces junction inline demand on first entry, appends multi-pattern categories)
   for entry in extra_demands {
     let (jid, q, pat, lno) = entry
     let mut found = false
@@ -1399,10 +1457,18 @@ fn parse_inp_inner(
           Some(p) => Some(p)
           None => junctions[i].pattern_id
         }
+        let next_cats : Array[DemandCategory] = if already {
+          let cs = junctions[i].demand_categories
+          cs.push({ base_demand: q, pattern_id: pat, })
+          cs
+        } else {
+          [{ base_demand: q, pattern_id: pat, }]
+        }
         junctions[i] = {
           ..junctions[i],
           base_demand: next_q,
           pattern_id: next_pat,
+          demand_categories: next_cats,
         }
         demand_reset_seen[jid] = true
         found = true
@@ -1441,7 +1507,11 @@ fn parse_inp_inner(
             pumps[i] = { ..pumps[i], initial_status: Closed, }
           } else {
             let spd = parse_f64_strict(val, lno, "STATUS", "pump_speed")
-            pumps[i] = { ..pumps[i], speed: spd, initial_status: Open, }
+            if spd <= 0.0 {
+              pumps[i] = { ..pumps[i], speed: 0.0, initial_status: Closed, }
+            } else {
+              pumps[i] = { ..pumps[i], speed: spd, initial_status: Open, }
+            }
           }
           found = true
           break
