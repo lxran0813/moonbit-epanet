@@ -25,6 +25,10 @@ pub const WATER_VISCOSITY_FT2S : Double = 0.000011
 
 pub fn apply_operational_rules(Array[OperationalRule], RuleEvalContext, Map[String, LinkStatus], Map[String, Double]) -> Unit
 
+pub fn benchmark_grid_10x10_inp() -> String
+
+pub fn benchmark_grid_inp(Int32, Int32) -> String
+
 pub fn benchmark_hanoi_inp() -> String
 
 pub fn benchmark_net1_inp() -> String
@@ -34,6 +38,8 @@ pub fn benchmark_pda_gpv_inp() -> String
 pub fn benchmark_prv_darcy_inp() -> String
 
 pub fn benchmark_rules_tariff_inp() -> String
+
+pub fn benchmark_tank_mixing_inp() -> String
 
 pub fn benchmark_three_reservoir_inp() -> String
 
@@ -64,6 +70,8 @@ pub fn eval_pda_demand(Double, Double, Double, Double, Double) -> (Double, Doubl
 pub fn eval_pda_virtual_link(Double, Double, Double, Double) -> LinkHeadlossEval
 
 pub fn eval_pipe_headloss(Double, Double, Double, Double, Double, HeadlossFormula, FlowUnit, Double) -> LinkHeadlossEval
+
+pub fn eval_pump_efficiency(Double, Double, Double, String?, Array[Curve], FlowUnit) -> Double
 
 pub fn eval_pump_headloss(Double, FittedPumpCurve, Double, Double) -> LinkHeadlossEval
 
@@ -104,6 +112,10 @@ pub fn render_hydraulic_svg(Network, HydraulicSnapshot, width? : Int32, height? 
 pub fn render_steady_report_html(Network, HydraulicSnapshot) -> String
 
 pub fn solve_linear_system(Int32, Array[Double], Array[Double], Int32) -> Result[Array[Double], EpanetError]
+
+pub fn solve_sparse_linear_system(SparseLinearBuilder, Array[Double], Int32) -> Result[Array[Double], EpanetError]
+
+pub fn solve_sparse_lu(SparseLinearBuilder, Array[Double], Int32) -> Result[Array[Double], EpanetError]
 
 pub fn tank_level_to_vol_ft3(Tank, Double, Array[Curve], FlowUnit) -> Double
 
@@ -367,6 +379,7 @@ pub(all) struct Network {
   curves : Array[Curve]
   controls : Array[SimpleControl]
   rules : Array[OperationalRule]
+  sources : Array[QualitySource]
   options : SimulationOptions
 }
 pub fn Network::empty() -> Self
@@ -443,6 +456,7 @@ pub(all) struct Pump {
   speed_pattern_id : String?
   initial_status : LinkStatus
   efficiency : Double
+  efficiency_curve_id : String?
   energy_price : Double?
   energy_pattern_id : String?
 }
@@ -487,6 +501,14 @@ pub(all) struct QualitySnapshot {
   time_sec : Int32
   node_values : Array[(String, Double)]
   link_avg_values : Array[(String, Double)]
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct QualitySource {
+  node_id : String
+  source_type : SourceType
+  strength : Double
+  pattern_id : String?
 }
 
 #derive(Eq, @debug.Debug, @json.ToJson)
@@ -597,6 +619,11 @@ pub(all) struct SimulationOptions {
   quality_mode : QualityMode
   global_bulk_coeff : Double
   global_wall_coeff : Double
+  bulk_reaction_order : Double
+  wall_reaction_order : Double
+  tank_reaction_order : Double
+  limiting_potential : Double
+  roughness_correlation : Double
   pump_efficiency : Double
   global_energy_price : Double
   energy_price_pattern : String?
@@ -630,6 +657,23 @@ pub(all) struct SolveOverrides {
 pub fn SolveOverrides::none() -> Self
 
 #derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum SourceType {
+  Concen
+  Mass
+  FlowPaced
+  Setpoint
+}
+pub fn SourceType::to_inp_name(Self) -> String
+
+pub(all) struct SparseLinearBuilder {
+  n : Int32
+  rows : Array[Map[Int32, Double]]
+}
+pub fn SparseLinearBuilder::add(Self, Int32, Int32, Double) -> Unit
+pub fn SparseLinearBuilder::new(Int32) -> Self
+pub fn SparseLinearBuilder::set(Self, Int32, Int32, Double) -> Unit
+
+#derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) struct Tank {
   id : String
   elevation : Double
@@ -640,10 +684,21 @@ pub(all) struct Tank {
   min_volume : Double
   volume_curve_id : String?
   can_overflow : Bool
+  mixing_model : TankMixingModel
+  bulk_coeff : Double?
   initial_quality : Double
   x : Double?
   y : Double?
 }
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum TankMixingModel {
+  Mixed
+  TwoComp(Double)
+  Fifo
+  Lifo
+}
+pub fn TankMixingModel::to_inp_name(Self) -> String
 
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) struct TimePattern {

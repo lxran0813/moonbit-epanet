@@ -13,6 +13,7 @@ priv struct InternalLink {
   pump_curve : FittedPumpCurve?
   pump_speed : Double
   pump_efficiency : Double
+  pump_eff_curve_id : String?
   valve_type : ValveType?
   valve_setting_internal : Double // ft head for PRV/PSV/PBV, CFS for FCV, K for TCV
   gpv_curve : Array[(Double, Double)]?
@@ -223,6 +224,7 @@ pub fn Network::solve_with_overrides(
       pump_curve: None,
       pump_speed: 1.0,
       pump_efficiency: 0.75,
+      pump_eff_curve_id: None,
       valve_type: None,
       valve_setting_internal: 0.0,
       gpv_curve: None,
@@ -266,6 +268,7 @@ pub fn Network::solve_with_overrides(
       pump_curve: Some(fitted),
       pump_speed: eff_speed,
       pump_efficiency: p.efficiency,
+      pump_eff_curve_id: p.efficiency_curve_id,
       valve_type: None,
       valve_setting_internal: 0.0,
       gpv_curve: None,
@@ -320,6 +323,7 @@ pub fn Network::solve_with_overrides(
       pump_curve: None,
       pump_speed: 1.0,
       pump_efficiency: 0.75,
+      pump_eff_curve_id: None,
       valve_type: Some(vl.valve_type),
       valve_setting_internal: set_internal,
       gpv_curve: gpv_pts,
@@ -539,7 +543,7 @@ pub fn Network::solve_with_overrides(
 
     let n_aug = aug_links.length()
     let dim = nj + n_aug
-    let mat = Array::make(dim * dim, 0.0)
+    let mat = SparseLinearBuilder::new(dim)
     let rhs = Array::make(dim, 0.0)
 
     // Assemble nodal demand (DDA or virtual-link Wagner PDA) & pressure-dependent emitters
@@ -564,7 +568,7 @@ pub fn Network::solve_with_overrides(
           pda_p[i] = p_i
           pda_y[i] = y_i
           let h_min_i = nodes[i].elev_ft + pmin_ft
-          mat[i * dim + i] += p_i
+          mat.add(i, i, p_i)
           rhs[i] += p_i * h_min_i - (pda_q[i] - y_i)
         }
       } else {
@@ -576,7 +580,7 @@ pub fn Network::solve_with_overrides(
           let gamma = opts.emitter_exponent
           let qe = ce * @math.pow(p_head, gamma)
           let ge = gamma * ce * @math.pow(p_head, gamma - 1.0)
-          mat[i * dim + i] += ge
+          mat.add(i, i, ge)
           rhs[i] += ge * heads[i] - qe
         }
       }
@@ -608,10 +612,10 @@ pub fn Network::solve_with_overrides(
         let r_idx = nj + aug_slot[k]
         // Upstream u loses Q_k (+1 * Q_k in outflow-inflow=0); downstream v gains Q_k (-1 * Q_k)
         if u < nj {
-          mat[u * dim + r_idx] += 1.0
+          mat.add(u, r_idx, 1.0)
         }
         if v < nj {
-          mat[v * dim + r_idx] -= 1.0
+          mat.add(v, r_idx, -1.0)
         }
         // Pressure target equation on controlled node
         let ctrl_node = match lk.valve_type {
@@ -619,11 +623,11 @@ pub fn Network::solve_with_overrides(
           _ => u // PSV
         }
         if ctrl_node < nj {
-          mat[r_idx * dim + ctrl_node] = 1.0
+          mat.set(r_idx, ctrl_node, 1.0)
           rhs[r_idx] = lk.valve_setting_internal
         } else {
-          // Controlled node is fixed-head: valve flow must be zero or unconstrained -> small diagonal
-          mat[r_idx * dim + r_idx] = 1.0
+          // Controlled node is fixed-head: valve flow must be zero or unconstrained -> unit diagonal
+          mat.set(r_idx, r_idx, 1.0)
           rhs[r_idx] = 0.0
         }
         continue
@@ -635,18 +639,18 @@ pub fn Network::solve_with_overrides(
       let q_minus_y = flows[k] - y_k
 
       if u < nj {
-        mat[u * dim + u] += p_k
+        mat.add(u, u, p_k)
         if v < nj {
-          mat[u * dim + v] -= p_k
+          mat.add(u, v, -p_k)
         } else {
           rhs[u] += p_k * nodes[v].fixed_head_ft
         }
         rhs[u] -= q_minus_y
       }
       if v < nj {
-        mat[v * dim + v] += p_k
+        mat.add(v, v, p_k)
         if u < nj {
-          mat[v * dim + u] -= p_k
+          mat.add(v, u, -p_k)
         } else {
           rhs[v] += p_k * nodes[u].fixed_head_ft
         }
@@ -654,9 +658,9 @@ pub fn Network::solve_with_overrides(
       }
     }
 
-    // Solve for new nodal heads & active PRV/PSV flows
+    // Solve for new nodal heads & active PRV/PSV flows (dense for small, MD sparse LU for large)
     let sol = if dim > 0 {
-      match solve_linear_system(dim, mat, rhs, iter) {
+      match solve_sparse_linear_system(mat, rhs, iter) {
         Ok(x) => x
         Err(e) => return Err(e)
       }
@@ -1136,7 +1140,15 @@ pub fn Network::solve_with_overrides(
       0.0
     }
     let pw_kw = if lk.kind == PumpLink && statuses[k] != Closed {
-      hydraulic_power_kw(q_cfs, -hl_ft, sp_grav, lk.pump_efficiency)
+      let eff = eval_pump_efficiency(
+        q_cfs,
+        lk.pump_speed,
+        lk.pump_efficiency,
+        lk.pump_eff_curve_id,
+        self.curves,
+        units,
+      )
+      hydraulic_power_kw(q_cfs, -hl_ft, sp_grav, eff)
     } else {
       0.0
     }
