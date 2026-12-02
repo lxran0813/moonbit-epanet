@@ -11,7 +11,7 @@ MoonBit EPANET 是以完整兼容 EPANET 2.2 压力管网水力与单组分水�
 ## 3. 项目方向与通用性说明
 
 - **方向**：基础科学计算库 / 工程仿真核心 / CI 审计工具。
-- **通用性**：核心拓扑预检、稀疏水力求解、规则调度与拉格朗日水质内核不绑定特定管网或单位制，面向完整 EPANET 2.2 规范设计（仓库内置 Two-Loop、US EPA Net1、Hanoi、4 模型水池混合对照及 101/401 节点稀疏环网等 9 个公开与工程基准）。既可作为纯 MoonBit 包直接嵌入浏览器端 Wasm-GC 数字孪生或原生服务，也可通过 `js/` 导出与 `tools/epanet.cjs` Node CLI 接入自动化回归门禁与给排水教学脚本。全量检索 `mooncakes.io`（4,130 包）与 GitHub 公开 MoonBit 仓库，生态中无同类压力管网水力或水质求解库。
+- **通用性**：核心拓扑预检、稀疏水力求解、规则调度与拉格朗日水质内核不绑定特定管网或单位制，面向完整 EPANET 2.2 规范设计（仓库内置 Two-Loop、US EPA Net1、Hanoi、4 模型水池混合对照、101/401 节点稀疏环网及多水源多分区综合管网 `multi_zone` 等 10 个公开与工程基准）。既可作为纯 MoonBit 包直接嵌入浏览器端 Wasm-GC 数字孪生或原生服务，也可通过 `js/` 导出与 `tools/epanet.cjs` Node CLI 接入自动化回归门禁与给排水教学脚本。全量检索 `mooncakes.io`（4,130 包）与 GitHub 公开 MoonBit 仓库，生态中无同类压力管网水力或水质求解库。
 
 ## 4. 预期使用场景
 
@@ -24,10 +24,10 @@ MoonBit EPANET 是以完整兼容 EPANET 2.2 压力管网水力与单组分水�
 
 ## 5. 拟实现的核心功能（均已实现并通过验证）
 
-- **EPANET 2.2 全节区解析、序列化与预检**：完整解析与 `to_inp` 往返序列化 EPANET 2.2 全部核心水力/水质节区（含 `[RULES]`、`[ENERGY]`、`[MIXING]`、`[SOURCES]`、`[REACTIONS]`、`GPV`、`VolCurve`、`Overflow` 与 `Demand Model PDA`），并兼容 `[TAGS]`/`[VERTICES]`/`[LABELS]`/`[BACKDROP]`/`[REPORT]` 及扩展 `[OPTIONS]`/`[TIMES]` 字段；提供 10 套 US/SI 单位换算、1-based 行号诊断与 BFS 固定水头可达性检查。
-- **高精度稀疏水力求解与数值攻关**：支持 Hazen-Williams、Darcy-Weisbach（层流、C1 过渡、湍流迭代 Colebrook-White 至 `1e-13`）与 Chezy-Manning；覆盖 4 类水泵曲线、相似律调速与流率相关变效率曲线（`PUMP EFFICIENCY <curve>`）、`PRV`/`PSV`/`PBV`/`FCV`/`TCV`/`GPV`/`CV` 全阀门状态机与喷嘴。① 激活态 `PRV`/`PSV` 采用**增广拉格朗日乘子系统**取代大电导惩罚；② Wagner PDA 采用 **Todini 虚拟管段 GGA 转换**消除 `P→Pmin+` 奇异点；③ 引入 `SparseLinearBuilder` 与**近似最小度（MD）重排稀疏 LU（`solve_sparse_lu`）**，避免大管网 `O(N^2)` 稠密分配并在 401 节点含激活 PRV 环网保持 `< 1e-8` 守恒精度。
-- **EPS、规则调度、全模型水质与工程审计**：支持 `[PATTERNS]`、圆柱/`VolCurve`/`Overflow` 水池积分、简单 `[CONTROLS]` 与复合 `[RULES]`（`AND` 优先于 `OR`、按 `PRIORITY` 覆盖）、`[ENERGY]` 峰谷与需量电费；实现无扩散拉格朗日水质内核，完整覆盖 EPANET 2.2 **全部 4 种 `[MIXING]` 水池混合模型（`MIXED`、`2COMP`、`FIFO`、`LIFO`）**、**全部 4 种 `[SOURCES]` 投加（`CONCEN`、`MASS`、`FLOWPACED`、`SETPOINT`）**及 **`[REACTIONS]` 任意阶主体/零阶与一阶管壁/限值浓度/粗糙度关联/单池覆写**；提供独立 `AuditCertificate`、消防水力、N-1 排序、快照 Diff、SVG 与离线 HTML 仪表盘。
-- **验证与兼容边界**：三后端 **49 项** MoonBit 测试（`--deny-warn`）、`moon fmt --check`、`moon info` `.mbti` 检查、`moon package --list` 及 Node CLI 集成测试全部通过；独立 Python+NumPy 求解器对照 7 大稳态基准（含 `pda_gpv` 与 101 节点稀疏 LU 环网 `grid_10x10`）水头最大误差 `1.42e-14 ~ 1.68e-12`，三后端最大偏差 `7.11e-15 ~ 5.65e-12`；4 模型水池混合基准 `tank_mixing` 在排水第 1 小时精确复现 `LIFO(2.000) > 2COMP(1.406) > MIXED(0.957) > FIFO(0.000)` 且三后端水质偏差 `0.000e+00`。项目已完整覆盖 EPANET 2.2 核心水力与单组分水质标准模型；超出 EPANET 2.2 规范本身的外部扩展领域（多组分反应 EPANET-MSX、水锤瞬变流 MOC、桌面 GIS/GUI 编辑器）不在本项目范围内。
+- **EPANET 2.2 全节区解析、序列化与预检**：完整解析与 `to_inp` 往返序列化 EPANET 2.2 全部核心水力/水质节区（含多类别独立模式 `[DEMANDS]`、`[RULES]`、`[ENERGY]`、`[MIXING]`、`[SOURCES]`、`[REACTIONS]`、`GPV`、`VolCurve` 支持 `Diameter=0`、`Overflow`、`*` 空占位符、`UNBALANCED CONTINUE`、`[TIMES] STATISTIC` 与 `Demand Model PDA`），并兼容 `[TAGS]`/`[VERTICES]`/`[LABELS]`/`[BACKDROP]`/`[REPORT]`；提供 10 套 US/SI 单位换算、1-based 行号诊断与 BFS 固定水头可达性检查。
+- **高精度稀疏水力求解与数值攻关**：支持 Hazen-Williams、Darcy-Weisbach（层流、C1 过渡、湍流迭代 Colebrook-White 至 `1e-13`）与 Chezy-Manning；覆盖 4 类水泵曲线、相似律调速与流率相关变效率曲线（`PUMP EFFICIENCY <curve>`）、`PRV`/`PSV`/`PBV`/`FCV`/`TCV`/`GPV`/`CV` 全阀门状态机（含 PRV+CV 同迭代防误关保护与 `UNBALANCED CONTINUE` 阻尼续算）与喷嘴。① 激活态 `PRV`/`PSV` 采用**增广拉格朗日乘子系统**取代大电导惩罚；② Wagner PDA 采用 **Todini 虚拟管段 GGA 转换**消除 `P→Pmin+` 奇异点；③ 引入 `SparseLinearBuilder` 与**近似最小度（MD）重排稀疏 LU（`solve_sparse_lu`）**，避免大管网 `O(N^2)` 稠密分配并在 401 节点含激活 PRV 环网保持 `< 1e-8` 守恒精度。
+- **事件驱动 EPS、规则调度、全模型水质与多格式报告**：支持多类别 `[DEMANDS]`、`[PATTERNS]`、圆柱/`VolCurve`/`Overflow` 水池积分、事件驱动中间子步（精确捕捉半步 `AT TIME`/`AT CLOCKTIME`、水池满/空及液位控制越限时刻）、`[TIMES] STATISTIC`（`AVERAGE`/`MINIMUM`/`MAXIMUM`/`RANGE`）聚合、简单 `[CONTROLS]` 与复合 `[RULES]`、`[ENERGY]` 峰谷与需量电费；实现无扩散拉格朗日水质内核，完整覆盖 EPANET 2.2 **全部 4 种 `[MIXING]` 水池混合模型（`MIXED`、`2COMP`、`FIFO`、`LIFO`）**、**全部 4 种 `[SOURCES]` 投加（`CONCEN`、`MASS`、`FLOWPACED`、`SETPOINT`）**及 **`[REACTIONS]` 全动力学**；提供独立 `AuditCertificate`、消防水力、N-1 排序、快照 Diff、SVG 管网图、离线 HTML 仪表盘及标准 EPANET `.rpt` 文本报告导出（`tools/epanet.cjs rpt`）。
+- **验证与兼容边界**：三后端 **54 项** MoonBit 测试（`--deny-warn`）、`moon fmt --check`、`moon info` `.mbti` 检查、`moon package --list` 及 Node CLI 集成测试全部通过；独立 Python+NumPy 求解器对照 7 大稳态基准（含 `pda_gpv` 与 101 节点稀疏 LU 环网 `grid_10x10`）水头最大误差 `1.42e-14 ~ 1.68e-12`，三后端最大偏差 `7.11e-15 ~ 5.65e-12`；4 模型水池混合基准 `tank_mixing` 在排水第 1 小时精确复现 `LIFO(2.000) > 2COMP(1.406) > MIXED(0.957) > FIFO(0.000)` 且三后端水质偏差 `0.000e+00`。项目已完整覆盖 EPANET 2.2 核心水力与单组分水质标准模型；超出 EPANET 2.2 规范本身的外部扩展领域（多组分反应 EPANET-MSX、水锤瞬变流 MOC、桌面 GIS/GUI 编辑器）不在本项目范围内。
 
 ## 6. 项目原创性说明
 
@@ -44,4 +44,4 @@ MoonBit EPANET 是以完整兼容 EPANET 2.2 压力管网水力与单组分水�
 
 - **仓库链接**：https://github.com/lxran0813/moonbit-epanet
 - **Mooncakes 包**：https://mooncakes.io/docs/lxran0813/epanet （支持 `moon add lxran0813/epanet`）
-- **提交记录**：`main` 分支现有 **20 个有效提交**（无空提交或无意义拆分），含完整 GitHub Actions 三后端检查、测试、打包与 Python+NumPy 独立对照 CI 记录。
+- **提交记录**：`main` 分支现有 **24 个有效提交**（无空提交或无意义拆分），含完整 GitHub Actions 三后端检查、测试、打包与 Python+NumPy 独立对照 CI 记录。

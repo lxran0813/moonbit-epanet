@@ -35,6 +35,7 @@ All source code in `lxran0813/epanet` (`moonbit-epanet`) is an original, clean-r
 | `rules_tariff` (`examples/rules_tariff.inp`) | Original synthetic 12h EPS operational benchmark created for `moonbit-epanet`. | Apache-2.0 (this project) | Compound `[RULES]` (`AND`/`OR`/`PRIORITY`), non-cylindrical tank `VolCurve`, and `[ENERGY]` Time-of-Use tariff + peak demand charge |
 | `tank_mixing` (`examples/tank_mixing.inp`) | Original 8h 4-tank parallel fill-drain benchmark created for `moonbit-epanet`. | Apache-2.0 (this project) | Compares all 4 EPANET 2.2 `[MIXING]` models (`MIXED`, `2COMP 0.25`, `FIFO`, `LIFO`) + `[SOURCES] CONCEN` + variable pump efficiency curve `EFF1` |
 | `grid_10x10` (`benchmark_grid_inp`) | Original scalable looped municipal grid generator created for `moonbit-epanet`. | Apache-2.0 (this project) | 101-node / 181-link (and 401-node / 761-link in tests) looped grid with active inlet PRV exercising MD-ordered Sparse LU |
+| `multi_zone` (`examples/multi_zone.inp`) | Original multi-source, multi-tank municipal EPANET 2.2 integration benchmark. | Apache-2.0 (this project) | 2 reservoirs, 2 tanks (`2COMP` + `VolCurve` + `D=0`; `FIFO` + `Overflow YES`), 2 pumps (eff curve), multi-category `[DEMANDS]`, `PRV`+`GPV`+`CV`, mid-hour `AT TIME 2:30` event, `[RULES]`, `[SOURCES]`, `[ENERGY]`, `STATISTIC AVERAGE` |
 
 ## Offline Independent Reference Verification
 

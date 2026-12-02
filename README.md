@@ -4,7 +4,7 @@
 
 - **Repository**: [lxran0813/moonbit-epanet](https://github.com/lxran0813/moonbit-epanet)
 - **Mooncakes Package**: [lxran0813/epanet](https://mooncakes.io/docs/lxran0813/epanet) (`moon add lxran0813/epanet`)
-- **Version & Toolchain**: `v0.3.0` · `moonc >= 1.0.0-rc1` (verified on `moonc v1.0.0-rc1+3c0520448`, `moon 0.1.20261126`)
+- **Version & Toolchain**: `v0.4.0` · `moonc >= 1.0.0-rc1` (verified on `moonc v1.0.0-rc1+3c0520448`, `moon 0.1.20261126`)
 - **Backends**: JavaScript (`js`), WebAssembly GC (`wasm-gc`), and Native (`native`) — zero C FFI, zero third-party runtime dependencies (`moonbitlang/core` only)
 - **License**: Apache-2.0 (`LICENSE`)
 
@@ -16,23 +16,24 @@ A full scan of `mooncakes.io` (4,130 published modules as of 2026-11-29) and pub
 
 `lxran0813/epanet` targets **complete EPANET 2.2 core standard compatibility** in a clean-room, strongly typed, multi-target MoonBit library and CLI suite:
 
-1. **Complete EPANET 2.2 `.inp` Interoperability**: Strict line-numbered parser (`Network::from_inp`), canonical round-trip serializer (`Network::to_inp`), and pre-solve structural/topology validator (`Network::validate`) supporting all 10 US Customary (`CFS`, `GPM`, `MGD`, `IMGD`, `AFD`) and SI Metric (`LPS`, `LPM`, `MLD`, `CMH`, `CMD`) unit systems and all standard EPANET 2.2 sections (`[JUNCTIONS]`, `[RESERVOIRS]`, `[TANKS]` incl. `VolCurve` & `Overflow`, `[PIPES]`, `[PUMPS]`, `[VALVES]`, `[EMITTERS]`, `[DEMANDS]`, `[PATTERNS]`, `[CURVES]`, `[STATUS]`, `[CONTROLS]`, `[RULES]`, `[ENERGY]`, `[QUALITY]`, `[SOURCES]`, `[MIXING]`, `[REACTIONS]`, `[TIMES]`, `[OPTIONS]`, `[COORDINATES]`, plus graceful handling of `[TAGS]`, `[VERTICES]`, `[LABELS]`, `[BACKDROP]`, and `[REPORT]`).
+1. **Complete EPANET 2.2 `.inp` Interoperability**: Strict line-numbered parser (`Network::from_inp`), canonical round-trip serializer (`Network::to_inp`), and pre-solve structural/topology validator (`Network::validate`) supporting all 10 US Customary (`CFS`, `GPM`, `MGD`, `IMGD`, `AFD`) and SI Metric (`LPS`, `LPM`, `MLD`, `CMH`, `CMD`) unit systems, multi-category `[DEMANDS]` with independent `[PATTERNS]`, `*` null placeholders, `VolCurve` tanks with `Diameter = 0`, `[OPTIONS]` `UNBALANCED CONTINUE`, `[TIMES]` `STATISTIC`, and all standard EPANET 2.2 sections (`[JUNCTIONS]`, `[RESERVOIRS]`, `[TANKS]`, `[PIPES]`, `[PUMPS]`, `[VALVES]`, `[EMITTERS]`, `[DEMANDS]`, `[PATTERNS]`, `[CURVES]`, `[STATUS]`, `[CONTROLS]`, `[RULES]`, `[ENERGY]`, `[QUALITY]`, `[SOURCES]`, `[MIXING]`, `[REACTIONS]`, `[TIMES]`, `[OPTIONS]`, `[COORDINATES]`, plus graceful handling of `[TAGS]`, `[VERTICES]`, `[LABELS]`, `[BACKDROP]`, and `[REPORT]`).
 2. **Todini-Pilati GGA with Exact Augmented PRV/PSV, Virtual-Link Wagner PDA & MD Sparse LU**:
    - Pipe headloss: **Hazen-Williams**, **Darcy-Weisbach** (laminar Hagen-Poiseuille, smooth C1 cubic transition, and machine-precision iterative **Colebrook-White** to `1e-13`), and **Chezy-Manning**, plus minor losses `K * v^2 / (2g)`.
    - Active elements: Constant-power, 1-point, 3-point power-law, and multi-point piecewise-linear **Pumps** (with affinity-law speed scaling, shutoff check, and constant or curve-based **variable efficiency** `[ENERGY] PUMP EFFICIENCY <curve>`); **PRV**, **PSV**, **PBV**, **FCV**, **TCV**, and curve-backed **GPV** valves; pipe **Check Valves (`CV`)**; and pressure-dependent **Emitters**.
    - **Exact Augmented PRV/PSV Enforcement**: Active `PRV`/`PSV` valves are enforced via an augmented Lagrange multiplier linear system rather than large-conductance penalties, achieving machine-precision nodal continuity without Jacobian ill-conditioning.
    - **Wagner (1988) / EPANET 2.2 Pressure-Driven Analysis (PDA)**: Reformulated via monotone **Todini virtual-link GGA** (`h_pda(q) = (Preq - Pmin) * (q / D_req)^(1/beta)`), eliminating the infinite `dD/dH` singularity at `P -> Pmin+` and cross-band Newton oscillation during severe pipe ruptures.
    - **Scalable Sparse Linear Solver**: `O(N + M)` sparse Jacobian assembly (`SparseLinearBuilder`) with **Approximate Minimum-Degree (MD) fill-reducing ordering** and sparse scaled partial-pivoting LU (`solve_sparse_lu`), verified on 101-node (`grid_10x10`) and 401-node (`20x20`, 761-link) looped municipal grids with active PRVs.
-3. **Extended-Period Simulation (EPS), Compound `[RULES]`, Non-Cylindrical / Overflow Tanks & TOU Pump Tariffs**:
-   - Multi-timestep hydraulic trajectory with demand/head/speed `[PATTERNS]`, cylindrical and piecewise-linear `VolCurve` `[TANKS]`, min/max level shutoff protection and EPANET 2.2 **`Overflow YES`** weir spilling, simple `[CONTROLS]`, and compound **`[RULES]`** (`IF`/`AND`/`OR`/`THEN`/`ELSE`/`PRIORITY`, `AND`-over-`OR` precedence, ascending priority resolution).
+3. **Event-Driven Extended-Period Simulation (EPS), Compound `[RULES]`, Non-Cylindrical / Overflow Tanks & TOU Pump Tariffs**:
+   - Event-driven hydraulic sub-stepping inserts exact intermediate solves whenever a tank hits `min_level`/`max_level`, crosses a tank-level `[CONTROLS]` threshold, or fires a mid-step `AT TIME`/`AT CLOCKTIME` control, while reporting on `[TIMES]` `Report Start`/`Report Timestep` and supporting `compute_eps_statistics` (`AVERAGE`, `MINIMUM`, `MAXIMUM`, `RANGE`).
+   - Multi-category `[DEMANDS]` & head/speed `[PATTERNS]`, cylindrical and piecewise-linear `VolCurve` `[TANKS]`, min/max level shutoff protection and EPANET 2.2 **`Overflow YES`** weir spilling, simple `[CONTROLS]`, and compound **`[RULES]`** (`IF`/`AND`/`OR`/`THEN`/`ELSE`/`PRIORITY`, `AND`-over-`OR` precedence, ascending priority resolution).
    - **`[ENERGY]` Time-of-Use (TOU) & Variable-Efficiency Pump Accounting**: Per-pump utilization %, average/peak kW, energy kWh, variable efficiency curves with affinity scaling, time-varying tariff costs (`GLOBAL PRICE`/`PATTERN` and per-pump overrides), and peak `DEMAND CHARGE`.
 4. **Complete EPANET 2.2 Lagrangian Water Quality Transport**:
    - Parcel-tracking advection-reaction solver supporting **Water Age**, **Chemical Reaction**, and **Source Tracing (%)**.
    - **All 4 EPANET 2.2 `[MIXING]` Tank Mixing Models**: `MIXED` (single-compartment CSTR), `2COMP` (two-compartment mixing/stagnant zones with fraction `V1/Vmax`), `FIFO` (plug-flow queue), and `LIFO` (plug-flow stack).
    - **All 4 EPANET 2.2 `[SOURCES]` Injection Modes**: `CONCEN`, `MASS`, `FLOWPACED`, and `SETPOINT` with optional time `[PATTERNS]`.
    - **Full `[REACTIONS]` Kinetics**: `ORDER BULK`, `ORDER WALL` (0th & 1st order), `ORDER TANK`, `LIMITING POTENTIAL`, `ROUGHNESS CORRELATION`, per-pipe `BULK`/`WALL`, and per-tank `TANK` overrides (exact analytical exponential fast path + 4-substep RK4 for general order/limiting kinetics).
-5. **Engineering Audit Suite & Zero-Dependency HTML/SVG Dashboards**:
-   - Independent post-solve **Conservation Audit Certificate** (`AuditCertificate`), **Fire-Flow Adequacy Analysis** (`run_fire_flow_analysis`), **N-1 Pipe Outage Contingency Ranking** (`run_n1_contingency`), **Snapshot Regression Diff** (`compare_snapshots`), **SVG Schematic Map** (`render_hydraulic_svg`), and **Standalone Offline HTML + Inline SVG Engineering Dashboard** (`render_steady_report_html`, `render_eps_report_html`).
+5. **Engineering Audit Suite & Zero-Dependency HTML/SVG/Text Reports**:
+   - Independent post-solve **Conservation Audit Certificate** (`AuditCertificate`), **Fire-Flow Adequacy Analysis** (`run_fire_flow_analysis`), **N-1 Pipe Outage Contingency Ranking** (`run_n1_contingency`), **Snapshot Regression Diff** (`compare_snapshots`), **SVG Schematic Map** (`render_hydraulic_svg`), **Standalone Offline HTML + Inline SVG Engineering Dashboard** (`render_steady_report_html`, `render_eps_report_html`), and **EPANET 2.2-Style Plain-Text `.rpt` Report Exporter** (`format_steady_report_text`, `format_eps_report_text`).
 
 ---
 
@@ -51,7 +52,7 @@ git clone https://github.com/lxran0813/moonbit-epanet.git
 cd moonbit-epanet
 ```
 
-### 1. Run all 49 tests across JS, Wasm-GC, and Native
+### 1. Run all 54 tests across JS, Wasm-GC, and Native
 
 ```bash
 moon check --target all --deny-warn
@@ -92,6 +93,7 @@ node tools/epanet.cjs fireflow examples/two_loop.inp 200 20
 node tools/epanet.cjs n1 examples/two_loop.inp 20
 node tools/epanet.cjs svg examples/net1.inp net1.svg
 node tools/epanet.cjs report examples/tank_mixing.inp tank_mixing_report.html
+node tools/epanet.cjs rpt examples/multi_zone.inp multi_zone.rpt
 ```
 
 ### 4. Use as a MoonBit Library
@@ -152,11 +154,11 @@ Extended-Period & Water-Quality benchmarks:
 | `eps.mbt` | Extended-Period Simulation engine (patterns, cylindrical + `VolCurve` + `Overflow` tank integration, `[CONTROLS]`, `[RULES]`, TOU pump tariffs) |
 | `quality.mbt` | Lagrangian water quality engine: Age, Chemical (`ORDER BULK`/`WALL`/`TANK`, `LIMITING POTENTIAL`, `ROUGHNESS CORRELATION`), Trace, all 4 `[MIXING]` models (`MIXED`/`2COMP`/`FIFO`/`LIFO`), and all 4 `[SOURCES]` modes |
 | `audit.mbt` | Independent conservation audit certificate, Fire-Flow adequacy, N-1 contingency ranking, snapshot diff |
-| `svg.mbt` / `report_html.mbt` | Zero-dependency SVG schematic renderer and standalone offline HTML + inline SVG engineering dashboard generator |
-| `benchmarks.mbt` | 9 built-in literature/public/engineering benchmarks (`two_loop`, `net1`, `hanoi`, `prv_darcy`, `three_reservoir`, `pda_gpv`, `rules_tariff`, `tank_mixing`, `grid_10x10` + generator `benchmark_grid_inp`) |
+| `svg.mbt` / `report_html.mbt` / `report_text.mbt` | Zero-dependency SVG schematic renderer, standalone offline HTML+SVG dashboard, and EPANET `.rpt` text report formatter |
+| `benchmarks.mbt` | 10 built-in literature/public/engineering benchmarks (`two_loop`, `net1`, `hanoi`, `prv_darcy`, `three_reservoir`, `pda_gpv`, `rules_tariff`, `tank_mixing`, `grid_10x10`, `multi_zone`) |
 | `cmd/*` | 5 multi-target runnable MoonBit CLI programs (`main`, `solve_benchmark`, `audit_suite`, `render_svg`, `render_report`) |
-| `js/` & `tools/epanet.cjs` | CommonJS foreign-library bindings and Node.js file CLI wrapper (`solve`, `eps`, `fireflow`, `n1`, `svg`, `report`) |
-| `*_test.mbt` | 49 comprehensive unit, analytical, physics, PDA/GPV, `[RULES]`/TOU, all-4 `[MIXING]`, all-4 `[SOURCES]`, `[REACTIONS]`, sparse LU (401-node grid), audit, and HTML/SVG tests |
+| `js/` & `tools/epanet.cjs` | CommonJS foreign-library bindings and Node.js file CLI wrapper (`solve`, `eps`, `fireflow`, `n1`, `svg`, `report`, `rpt`) |
+| `*_test.mbt` | 54 comprehensive unit, analytical, physics, PDA/GPV, `[RULES]`/TOU, all-4 `[MIXING]`, all-4 `[SOURCES]`, `[REACTIONS]`, multi-category `[DEMANDS]`, event-driven EPS, sparse LU (401-node grid), audit, `.rpt`, and HTML/SVG tests |
 | `verification/verify_oracle.py` | Independent Python + NumPy Newton-Raphson oracle (7 steady benchmarks incl. 101-node sparse LU grid), 3-backend parity checker (incl. 4-model `tank_mixing`), and CLI test harness |
 | `.github/workflows/ci.yml` | GitHub Actions CI covering fmt, `.mbti`, `--deny-warn`, 3-backend tests/builds, packaging, CLI runs, and oracle |
 
