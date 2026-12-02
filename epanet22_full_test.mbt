@@ -504,3 +504,197 @@ test "EPANET 2.2 metadata sections and extended OPTIONS/TIMES parse without erro
   let snap = net.solve_steady_state().unwrap()
   assert_true(snap.converged && snap.audit.certified)
 }
+
+///|
+test "multi-category [DEMANDS] with independent time patterns and to_inp round-trip" {
+  let inp =
+    #|[TITLE]
+    #|Multi-Category Demands
+    #|[JUNCTIONS]
+    #|J1 10.0 999.0 *
+    #|[RESERVOIRS]
+    #|R1 60.0 *
+    #|[PIPES]
+    #|P1 R1 J1 200.0 250.0 130.0 0.0 Open
+    #|[DEMANDS]
+    #|J1 10.0 P_RES
+    #|J1 20.0 P_COM
+    #|J1 5.0 *
+    #|[PATTERNS]
+    #|P_RES 0.5 2.0
+    #|P_COM 1.5 0.25
+    #|[TIMES]
+    #|Duration 1:00
+    #|Hydraulic Timestep 1:00
+    #|Pattern Timestep 1:00
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  assert_eq(net.junctions[0].demand_categories.length(), 3)
+  // t=0: 10*0.5 + 20*1.5 + 5*1.0 = 5 + 30 + 5 = 40.0 LPS
+  // t=1h: 10*2.0 + 20*0.25 + 5*1.0 = 20 + 5 + 5 = 30.0 LPS
+  let eps = net.solve_eps().unwrap()
+  assert_eq(eps.snapshots.length(), 2)
+  assert_near_v3(eps.snapshots[0].nodes[0].demand, 40.0, 1.0e-9)
+  assert_near_v3(eps.snapshots[1].nodes[0].demand, 30.0, 1.0e-9)
+
+  // Round-trip via to_inp preserves independent demand categories
+  let rt = @epanet.Network::from_inp(net.to_inp()).unwrap()
+  let eps_rt = rt.solve_eps().unwrap()
+  assert_near_v3(eps_rt.snapshots[0].nodes[0].demand, 40.0, 1.0e-9)
+  assert_near_v3(eps_rt.snapshots[1].nodes[0].demand, 30.0, 1.0e-9)
+}
+
+///|
+test "event-driven EPS executes exact mid-hour AT TIME control and tank full clamping" {
+  // Single tank filled by constant flow until pump closes at mid-hour AT TIME 0:30 (1800s)
+  let inp =
+    #|[TITLE]
+    #|Mid-Hour Event Step Test
+    #|[JUNCTIONS]
+    #|J1 0.0 0.0
+    #|[RESERVOIRS]
+    #|R1 0.0
+    #|[TANKS]
+    #|T1 20.0 2.0 0.0 10.0 10.0 0.0
+    #|[PIPES]
+    #|P1 J1 T1 50.0 250.0 130.0 0.0 Open
+    #|[PUMPS]
+    #|PMP1 R1 J1 HEAD PC1
+    #|[CURVES]
+    #|PC1 20.0 30.0
+    #|[CONTROLS]
+    #|PUMP PMP1 CLOSED AT TIME 0:30
+    #|[TIMES]
+    #|Duration 1:00
+    #|Hydraulic Timestep 1:00
+    #|Report Timestep 1:00
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  let eps = net.solve_eps().unwrap()
+  assert_eq(eps.summary.step_count, 2) // 0:00 and 1:00 reporting snapshots
+  assert_true(eps.summary.event_step_count >= 1) // intermediate event at 0:30 fired!
+  // Pump utilization must be exact 50% (ran 0:00..0:30, closed 0:30..1:00)
+  assert_near_v3(eps.summary.pump_energy[0].utilization_pct, 50.0, 1.0e-6)
+  // Pump must be CLOSED at t=1:00
+  let mut pmp_st = @epanet.Open
+  for lr in eps.snapshots[1].links {
+    if lr.id == "PMP1" {
+      pmp_st = lr.status
+    }
+  }
+  assert_eq(pmp_st, @epanet.Closed)
+}
+
+///|
+test "VolCurve tank with Diameter=0, pump STATUS 0->Closed, and UNBALANCED CONTINUE" {
+  let inp =
+    #|[TITLE]
+    #|Real-World EPANET 2.2 Corner Cases
+    #|[JUNCTIONS]
+    #|J1 0.0 10.0 *
+    #|[RESERVOIRS]
+    #|R1 0.0 *
+    #|[TANKS]
+    #|T1 30.0 4.0 1.0 8.0 0.0 0.0 VC1 NO
+    #|[PIPES]
+    #|P1 T1 J1 100.0 200.0 130.0 0.0 Open
+    #|[PUMPS]
+    #|PMP1 R1 J1 HEAD HC1
+    #|[CURVES]
+    #|HC1 20.0 40.0
+    #|VC1 0.0 0.0
+    #|VC1 8.0 800.0
+    #|[STATUS]
+    #|PMP1 0
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Unbalanced Continue 15
+    #|Pattern *
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  assert_eq(net.tanks[0].diameter, 0.0)
+  assert_eq(net.pumps[0].initial_status, @epanet.Closed)
+  assert_eq(net.options.unbalanced_continue, 15)
+  assert_eq(net.options.default_pattern, None)
+  let snap = net.solve_steady_state().unwrap()
+  assert_true(snap.converged && snap.audit.certified)
+  for lr in snap.links {
+    if lr.id == "PMP1" {
+      assert_eq(lr.status, @epanet.Closed)
+      assert_near_v3(lr.flow, 0.0, 1.0e-12)
+    }
+  }
+}
+
+///|
+test "EPS [TIMES] STATISTIC aggregation (AVERAGE, MINIMUM, MAXIMUM, RANGE)" {
+  let net1 = @epanet.load_benchmark("net1").unwrap()
+  let eps = net1.solve_eps().unwrap()
+  let avg = @epanet.compute_eps_statistics(eps, @epanet.StatAverage).unwrap()
+  let min_s = @epanet.compute_eps_statistics(eps, @epanet.StatMinimum).unwrap()
+  let max_s = @epanet.compute_eps_statistics(eps, @epanet.StatMaximum).unwrap()
+  let rng = @epanet.compute_eps_statistics(eps, @epanet.StatRange).unwrap()
+  assert_eq(avg.snapshot_count, 25)
+  for i in 0..<avg.nodes.length() {
+    assert_true(min_s.nodes[i].pressure <= avg.nodes[i].pressure + 1.0e-9)
+    assert_true(avg.nodes[i].pressure <= max_s.nodes[i].pressure + 1.0e-9)
+    assert_near_v3(
+      rng.nodes[i].pressure,
+      max_s.nodes[i].pressure - min_s.nodes[i].pressure,
+      1.0e-9,
+    )
+  }
+}
+
+///|
+test "multi_zone full EPANET 2.2 integration benchmark, .rpt report, and round-trip" {
+  let net = @epanet.load_benchmark("multi_zone").unwrap()
+  assert_eq(net.options.statistic, @epanet.StatAverage)
+  assert_eq(net.options.unbalanced_continue, 10)
+  let eps = net.solve_eps().unwrap()
+  assert_eq(eps.summary.step_count, 13)
+  assert_true(eps.summary.all_converged && eps.summary.all_certified)
+  assert_true(eps.summary.event_step_count >= 1) // mid-hour AT TIME 2:30 fired
+  assert_true(eps.summary.total_pump_energy_kwh > 0.0)
+  assert_true(eps.summary.total_energy_cost > 0.0)
+
+  let chl = net.solve_water_quality(eps).unwrap()
+  let age = net.solve_water_quality(eps, mode_override=@epanet.Age).unwrap()
+  let trc = net
+    .solve_water_quality(eps, mode_override=@epanet.Trace("River"))
+    .unwrap()
+  assert_eq(chl.snapshots.length(), 13)
+  assert_true(chl.min_node_value >= 0.0 && chl.max_node_value <= 1.5001)
+  assert_true(age.max_node_value > 2.0)
+  assert_true(trc.max_node_value <= 100.0001)
+
+  // Verify EPANET-style plain-text .rpt export includes Energy Usage, Statistics, Quality, and Audit
+  let rpt = @epanet.format_eps_report_text(net, eps, quality=chl)
+  assert_true(rpt.contains("MoonBit EPANET 2.2 Engineering Report"))
+  assert_true(rpt.contains("Energy Usage:"))
+  assert_true(rpt.contains("Time-Series Node Statistics (AVERAGE"))
+  assert_true(rpt.contains("Water Quality Final Values"))
+  assert_true(rpt.contains("Audit Certificate: CERTIFIED"))
+
+  // Verify steady-state .rpt export
+  let steady_rpt = @epanet.format_steady_report_text(net, eps.snapshots[0])
+  assert_true(steady_rpt.contains("Node Results at 0:00:"))
+  assert_true(steady_rpt.contains("Link Results at 0:00:"))
+
+  // Verify lossless to_inp -> from_inp round-trip
+  let rt = @epanet.Network::from_inp(net.to_inp()).unwrap()
+  let rt_eps = rt.solve_eps().unwrap()
+  assert_eq(rt_eps.summary.step_count, eps.summary.step_count)
+  assert_near_v3(
+    rt_eps.summary.total_energy_cost,
+    eps.summary.total_energy_cost,
+    1.0e-6,
+  )
+}

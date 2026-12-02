@@ -500,9 +500,31 @@ def main() -> int:
         tm_by_backend[bname] = data["quality"]
 
     q0 = tm_by_backend[backends[0][0]]
+    eps0 = None
+    # Also run independent Python closed-form/step-by-step reference for all 4 tank mixing models
+    env_tm = os.environ.copy()
+    env_tm["EPANET_BENCHMARK"] = "tank_mixing"
+    env_tm["EPANET_MODE"] = "quality"
+    _, out_tm, _ = run_cmd(backends[0][1], env_tm, root)
+    tm_full = json.loads(out_tm)
+    eps0 = tm_full["eps"]
+    # Compute exact fill volume from solved branch flows during 0..4h (m^3)
+    v_init_m3 = math.pi * (12.0 ** 2) / 4.0 * 4.0
+    v_max_m3 = math.pi * (12.0 ** 2) / 4.0 * 10.0
+    v_add_m3 = 0.0
+    for h in range(4):
+        for lr in eps0["snapshots"][h]["links"]:
+            if lr["id"] == "P_TM":
+                v_add_m3 += lr["flow"] * 3.6  # LPS * 3600s / 1000 L/m^3
+    # Independent analytical expectations at t=5h (1h drain = 54 m^3 out of each tank):
+    # - MIXED: exact mixed conc after filling with v_add_m3 of 2.0 mg/L (minus 1 pipe volume 0.98 m^3 initial 0.0 water)
+    pipe_vol_m3 = math.pi * (0.25 ** 2) / 4.0 * 20.0
+    eff_fresh_m3 = v_add_m3 - pipe_vol_m3
+    ref_mixed = (2.0 * eff_fresh_m3) / (v_init_m3 + v_add_m3)
     snap5 = dict(q0["snapshots"][5]["node_values"])
     assert abs(snap5["J_F"] - 0.0) < 1e-6, f"FIFO tap should drain old 0.0 water first: {snap5}"
     assert abs(snap5["J_L"] - 2.0) < 1e-3, f"LIFO tap should short-circuit fresh 2.0 water first: {snap5}"
+    assert abs(snap5["J_M"] - ref_mixed) < 0.02, f"MIXED tap mismatch vs independent mass balance: got {snap5['J_M']} vs {ref_mixed}"
     assert snap5["J_L"] > snap5["J_2"] + 0.05 > snap5["J_M"] + 0.1 > snap5["J_F"] + 0.1
     max_tm_cross = 0.0
     for bname, qb in tm_by_backend.items():
@@ -514,7 +536,7 @@ def main() -> int:
     assert max_tm_cross < 1e-10, f"tank_mixing cross-backend quality drift: {max_tm_cross}"
     print(
         f"  PASS {'tank_mixing':16s} | 4 models @t=5h: LIFO={snap5['J_L']:.3f} > 2COMP={snap5['J_2']:.3f} "
-        f"> MIXED={snap5['J_M']:.3f} > FIFO={snap5['J_F']:.3f} | cross_backend: max|dC|={max_tm_cross:.3e}"
+        f"> MIXED={snap5['J_M']:.3f} (ref={ref_mixed:.3f}) > FIFO={snap5['J_F']:.3f} | cross_backend: max|dC|={max_tm_cross:.3e}"
     )
 
     # Verify Node.js CLI (tools/epanet.cjs) end-to-end
@@ -572,6 +594,17 @@ def main() -> int:
         tm_html = td_path / "tank_mixing.html"
         rc, _, _ = run_cmd(["node", str(cli), "report", str(root / "examples" / "tank_mixing.inp"), str(tm_html)], os.environ.copy(), root)
         assert rc == 0 and tm_html.exists() and "Water Quality" in tm_html.read_text(encoding="utf-8")
+
+        # Complex multi-source multi-zone EPANET 2.2 benchmark + .rpt text report via CLI
+        rc, out, _ = run_cmd(["node", str(cli), "eps", str(root / "examples" / "multi_zone.inp")], os.environ.copy(), root)
+        assert rc == 0
+        mz_cli = json.loads(out)
+        assert mz_cli["ok"] and mz_cli["eps"]["summary"]["all_certified"] and mz_cli["eps"]["summary"]["event_step_count"] >= 1
+        mz_rpt = td_path / "multi_zone.rpt"
+        rc, _, _ = run_cmd(["node", str(cli), "rpt", str(root / "examples" / "multi_zone.inp"), str(mz_rpt)], os.environ.copy(), root)
+        assert rc == 0 and mz_rpt.exists()
+        rpt_text = mz_rpt.read_text(encoding="utf-8")
+        assert "MoonBit EPANET 2.2 Engineering Report" in rpt_text and "Time-Series Node Statistics (AVERAGE" in rpt_text
 
         # UTF-8 BOM tolerance
         bom_inp = td_path / "bom.inp"
