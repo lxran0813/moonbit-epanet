@@ -273,3 +273,25 @@ pub fn LinkStatus::to_inp_name(self : LinkStatus) -> String {
     Active => "ACTIVE"
   }
 }
+
+///|
+/// Canonical EPANET `[MIXING]` keyword for a `TankMixingModel`.
+pub fn TankMixingModel::to_inp_name(self : TankMixingModel) -> String {
+  match self {
+    Mixed => "MIXED"
+    TwoComp(_) => "2COMP"
+    Fifo => "FIFO"
+    Lifo => "LIFO"
+  }
+}
+
+///|
+/// Canonical EPANET `[SOURCES]` keyword for a `SourceType`.
+pub fn SourceType::to_inp_name(self : SourceType) -> String {
+  match self {
+    Concen => "CONCEN"
+    Mass => "MASS"
+    FlowPaced => "FLOWPACED"
+    Setpoint => "SETPOINT"
+  }
+}

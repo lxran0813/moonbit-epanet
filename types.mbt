@@ -66,6 +66,40 @@ pub(all) enum QualityMode {
 }
 
 ///|
+/// EPANET 2.2 storage tank water quality mixing model (`[MIXING]` section).
+#derive(Debug, Eq, ToJson)
+pub(all) enum TankMixingModel {
+  /// Single completely-mixed CSTR compartment (`MIXED`, default).
+  Mixed
+  /// Two-compartment model (`2COMP`) with mixing-zone volume fraction in `(0, 1]`.
+  TwoComp(Double)
+  /// First-In, First-Out plug-flow queue (`FIFO`).
+  Fifo
+  /// Last-In, First-Out plug-flow stack (`LIFO`).
+  Lifo
+}
+
+///|
+/// EPANET 2.2 `[SOURCES]` external water quality injection mode.
+#derive(Debug, Eq, ToJson)
+pub(all) enum SourceType {
+  Concen
+  Mass
+  FlowPaced
+  Setpoint
+}
+
+///|
+/// External water quality source definition from `[SOURCES]`.
+#derive(Debug, Eq, ToJson)
+pub(all) struct QualitySource {
+  node_id : String
+  source_type : SourceType
+  strength : Double
+  pattern_id : String?
+}
+
+///|
 /// Pump hydraulic characteristic specification.
 #derive(Debug, Eq, ToJson)
 pub(all) enum PumpSpec {
@@ -138,6 +172,8 @@ pub(all) struct Tank {
   min_volume : Double
   volume_curve_id : String?
   can_overflow : Bool
+  mixing_model : TankMixingModel
+  bulk_coeff : Double?
   initial_quality : Double
   x : Double?
   y : Double?
@@ -172,6 +208,7 @@ pub(all) struct Pump {
   speed_pattern_id : String?
   initial_status : LinkStatus
   efficiency : Double
+  efficiency_curve_id : String?
   energy_price : Double?
   energy_pattern_id : String?
 }
@@ -320,7 +357,12 @@ pub(all) struct SimulationOptions {
   start_clocktime_sec : Int32
   quality_mode : QualityMode
   global_bulk_coeff : Double // 1/day
-  global_wall_coeff : Double // ft/day or m/day
+  global_wall_coeff : Double // ft/day or m/day (1st order) or mass/area/day (0th order)
+  bulk_reaction_order : Double // default 1.0
+  wall_reaction_order : Double // 0.0 or 1.0 (default 1.0)
+  tank_reaction_order : Double // default 1.0
+  limiting_potential : Double // 0.0 means unlimited
+  roughness_correlation : Double // 0.0 means disabled
   pump_efficiency : Double // default 0.75 (75%)
   global_energy_price : Double // currency per kWh
   energy_price_pattern : String?
@@ -342,6 +384,7 @@ pub(all) struct Network {
   curves : Array[Curve]
   controls : Array[SimpleControl]
   rules : Array[OperationalRule]
+  sources : Array[QualitySource]
   options : SimulationOptions
 }
 
@@ -630,6 +673,11 @@ pub fn SimulationOptions::default() -> SimulationOptions {
     quality_mode: None,
     global_bulk_coeff: 0.0,
     global_wall_coeff: 0.0,
+    bulk_reaction_order: 1.0,
+    wall_reaction_order: 1.0,
+    tank_reaction_order: 1.0,
+    limiting_potential: 0.0,
+    roughness_correlation: 0.0,
     pump_efficiency: 0.75,
     global_energy_price: 0.0,
     energy_price_pattern: None,
@@ -652,6 +700,7 @@ pub fn Network::empty() -> Network {
     curves: [],
     controls: [],
     rules: [],
+    sources: [],
     options: SimulationOptions::default(),
   }
 }
