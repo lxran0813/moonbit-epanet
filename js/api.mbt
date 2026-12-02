@@ -167,3 +167,52 @@ pub fn render_report_html_from_inp(inp_text : String) -> String {
       }
   }
 }
+
+///|
+/// Parse `.inp`, run steady-state or EPS (+ water quality if enabled), and return an
+/// EPANET 2.2-style plain-text `.rpt` engineering report (or JSON error).
+#export_name("format_report_text_from_inp")
+pub fn format_report_text_from_inp(inp_text : String) -> String {
+  let clean = strip_bom(inp_text)
+  match @epanet.Network::from_inp(clean) {
+    Err(e) => {
+      let err : Json = {
+        "ok": ToJson::to_json(false),
+        "error": ToJson::to_json(e),
+      }
+      err.stringify()
+    }
+    Ok(net) =>
+      if net.options.duration_sec > 0 {
+        match net.solve_eps() {
+          Err(e) => {
+            let err : Json = {
+              "ok": ToJson::to_json(false),
+              "error": ToJson::to_json(e),
+            }
+            err.stringify()
+          }
+          Ok(eps) =>
+            if net.options.quality_mode != @epanet.None {
+              match net.solve_water_quality(eps) {
+                Ok(q) => @epanet.format_eps_report_text(net, eps, quality=q)
+                Err(_) => @epanet.format_eps_report_text(net, eps)
+              }
+            } else {
+              @epanet.format_eps_report_text(net, eps)
+            }
+        }
+      } else {
+        match net.solve_steady_state() {
+          Err(e) => {
+            let err : Json = {
+              "ok": ToJson::to_json(false),
+              "error": ToJson::to_json(e),
+            }
+            err.stringify()
+          }
+          Ok(snap) => @epanet.format_steady_report_text(net, snap)
+        }
+      }
+  }
+}

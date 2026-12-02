@@ -31,6 +31,8 @@ pub fn benchmark_grid_inp(Int32, Int32) -> String
 
 pub fn benchmark_hanoi_inp() -> String
 
+pub fn benchmark_multi_zone_inp() -> String
+
 pub fn benchmark_net1_inp() -> String
 
 pub fn benchmark_pda_gpv_inp() -> String
@@ -52,6 +54,8 @@ pub fn colebrook_white(Double, Double) -> Double
 pub fn compare_snapshots(HydraulicSnapshot, HydraulicSnapshot, Double, Double) -> Result[SnapshotDiff, EpanetError]
 
 pub fn compute_audit_certificate(Network, Array[NodeResult], Array[LinkResult], SolveOverrides) -> AuditCertificate
+
+pub fn compute_eps_statistics(EpsResult, TimeStatistic) -> Result[EpsStatisticsReport, EpanetError]
 
 pub fn darcy_friction_factor(Double, Double) -> Double
 
@@ -84,6 +88,10 @@ pub fn fit_gpv_curve(String, Array[Curve], FlowUnit) -> Result[Array[(Double, Do
 pub fn fit_pump_curve(PumpSpec, Array[Curve], FlowUnit) -> Result[FittedPumpCurve, EpanetError]
 
 pub fn flow_to_cfs(Double, FlowUnit) -> Double
+
+pub fn format_eps_report_text(Network, EpsResult, quality? : QualityResult) -> String
+
+pub fn format_steady_report_text(Network, HydraulicSnapshot) -> String
 
 pub fn ft3_to_volume(Double, FlowUnit) -> Double
 
@@ -178,6 +186,12 @@ pub(all) struct CurvePoint {
 }
 
 #derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct DemandCategory {
+  base_demand : Double
+  pattern_id : String?
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) enum DemandModel {
   DDA
   PDA
@@ -203,8 +217,18 @@ pub(all) struct EpsResult {
 }
 
 #derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct EpsStatisticsReport {
+  statistic : TimeStatistic
+  units : FlowUnit
+  snapshot_count : Int32
+  nodes : Array[NodeStatisticEntry]
+  links : Array[LinkStatisticEntry]
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) struct EpsSummary {
   step_count : Int32
+  event_step_count : Int32
   all_converged : Bool
   all_certified : Bool
   min_pressure : Double
@@ -291,6 +315,7 @@ pub(all) struct Junction {
   elevation : Double
   base_demand : Double
   pattern_id : String?
+  demand_categories : Array[DemandCategory]
   emitter_coeff : Double
   initial_quality : Double
   x : Double?
@@ -332,6 +357,15 @@ pub(all) struct LinkResult {
   friction_factor : Double
   status : LinkStatus
   power_kw : Double
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct LinkStatisticEntry {
+  id : String
+  kind : LinkKind
+  flow : Double
+  velocity : Double
+  headloss : Double
 }
 
 #derive(Eq, @debug.Debug, @json.ToJson)
@@ -384,6 +418,7 @@ pub(all) struct Network {
 }
 pub fn Network::empty() -> Self
 pub fn Network::from_inp(String) -> Result[Self, EpanetError]
+pub fn Network::junction_demand_at(Self, Junction, Int32) -> Double
 pub fn Network::pattern_multiplier_at(Self, String?, Int32) -> Double
 pub fn Network::run_fire_flow_analysis(Self, Double, Double, target_nodes? : Array[String], max_search_flow? : Double) -> Result[FireFlowReport, EpanetError]
 pub fn Network::run_n1_contingency(Self, Double) -> Result[N1ContingencyReport, EpanetError]
@@ -418,6 +453,15 @@ pub(all) struct NodeResult {
   demand_requested : Double
   demand_deficit : Double
   emitter_flow : Double
+  head : Double
+  pressure : Double
+}
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) struct NodeStatisticEntry {
+  id : String
+  kind : NodeKind
+  demand : Double
   head : Double
   pressure : Double
 }
@@ -604,6 +648,7 @@ pub(all) struct SimulationOptions {
   specific_gravity : Double
   viscosity : Double
   trials : Int32
+  unbalanced_continue : Int32
   accuracy : Double
   demand_multiplier : Double
   emitter_exponent : Double
@@ -616,6 +661,7 @@ pub(all) struct SimulationOptions {
   report_timestep_sec : Int32
   report_start_sec : Int32
   start_clocktime_sec : Int32
+  statistic : TimeStatistic
   quality_mode : QualityMode
   global_bulk_coeff : Double
   global_wall_coeff : Double
@@ -649,6 +695,7 @@ pub(all) struct SolveOverrides {
   tank_heads_ft : Map[String, Double]
   reservoir_head_mult : Map[String, Double]
   demand_mult_by_node : Map[String, Double]
+  demand_override_by_node : Map[String, Double]
   link_status_override : Map[String, LinkStatus]
   link_setting_override : Map[String, Double]
   pump_speed_mult : Map[String, Double]
@@ -705,6 +752,16 @@ pub(all) struct TimePattern {
   id : String
   multipliers : Array[Double]
 }
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+pub(all) enum TimeStatistic {
+  StatNone
+  StatAverage
+  StatMinimum
+  StatMaximum
+  StatRange
+}
+pub fn TimeStatistic::to_inp_name(Self) -> String
 
 #derive(Eq, @debug.Debug, @json.ToJson)
 pub(all) struct Valve {
