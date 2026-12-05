@@ -10,9 +10,9 @@ permissions:
 
 jobs:
   verify:
-    name: Format, Interface, 3-Backend Tests, Packaging, and Python Oracle
+    name: Format, Interface, 3-Backend Tests, Packaging, Consumers & EPANET 2.2 C Oracle
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
         with:
@@ -31,10 +31,10 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
-      - name: Verify minimum compiler version (>= 1.0.0-rc1)
+      - name: Enforce minimum compiler version (>= 1.0.0-rc1)
         run: |
           moon version --all
-          moonc -v
+          python3 tools/check-moonc-version.py
 
       - name: Check formatting and generated interface (.mbti)
         run: |
@@ -45,7 +45,7 @@ jobs:
       - name: Typecheck all targets with --deny-warn
         run: moon check --target all --deny-warn
 
-      - name: Run unit and domain tests on JS, Wasm-GC, and Native
+      - name: Run 124 tests (incl. README.mbt.md doc-tests) on JS, Wasm-GC, and Native
         run: |
           moon test --target js --deny-warn
           moon test --target wasm-gc --deny-warn
@@ -57,8 +57,16 @@ jobs:
           moon build --target wasm-gc --release --deny-warn
           moon build --target native --release --deny-warn
 
-      - name: Verify Mooncakes package archive
-        run: moon package --list
+      - name: Verify Mooncakes package archive and 9 adversarial mutants
+        run: |
+          moon package --list
+          python3 tools/ci-package.py
+
+      - name: Verify Node.js CLI consumer contracts (23 checks)
+        run: python3 tools/ci-consumers.py
+
+      - name: Verify standalone external public-package consumer on 3 backends
+        run: python3 tools/ci-public-consumer.py
 
       - name: Execute runnable CLI examples across backends
         run: |
@@ -70,7 +78,11 @@ jobs:
           moon run cmd/render_report --target wasm-gc > /tmp/net1_report.html
           head -n 3 /tmp/net1_report.html
 
-      - name: Run independent Python+NumPy oracle and cross-backend parity suite
+      - name: Run Python+NumPy oracle and official US EPA EPANET 2.2 C engine cross-verification
         run: |
-          python3 -m pip install --quiet numpy
+          python3 -m pip install --quiet numpy wntr==1.5.0
           python3 verification/verify_oracle.py
+          python3 verification/verify_epanet22.py
+
+      - name: Ensure working tree stayed clean
+        run: git diff --exit-code
