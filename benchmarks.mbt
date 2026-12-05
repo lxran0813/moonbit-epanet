@@ -1,6 +1,8 @@
 ///|
-/// Classic Alperovits & Shamir (1977) Two-Loop Benchmark Network (SI Metric, CMH, Hazen-Williams C=130).
-/// 1 Reservoir, 6 Junctions, 8 Pipes. Standard civil-engineering literature benchmark.
+/// Original `.inp` encoding (Apache-2.0) of the factual Two-Loop engineering test parameters
+/// (SI Metric, CMH, Hazen-Williams C=130): 1 reservoir, 6 junctions, 8 pipes.
+/// Physical parameters from Alperovits & Shamir (1977, DOI: 10.1029/WR013i006p00885)
+/// and Savic & Walters (1997, DOI: 10.1061/(ASCE)0733-9496(1997)123:2(67)); see NOTICE and SOURCES.md.
 pub fn benchmark_two_loop_inp() -> String {
   let inp =
     #|[TITLE]
@@ -50,8 +52,9 @@ pub fn benchmark_two_loop_inp() -> String {
 }
 
 ///|
-/// US EPA EPANET 2.2 Official Net1 Example Network (US GPM, Hazen-Williams, 24h EPS, Pump, Tank, Controls, Chlorine).
-/// Public domain US EPA reference benchmark from Rossman (2020) EPANET 2.2 User Manual.
+/// Minimal re-encoding of the U.S. EPA EPANET "Net1" tutorial network (US GPM, H-W, 24h EPS, Chlorine).
+/// Original U.S. Federal Government work by Lewis A. Rossman (EPA/600/R-00/057 & EPA/600/R-20/133),
+/// Public Domain under 17 U.S.C. § 105; see NOTICE and SOURCES.md for upstream attribution.
 pub fn benchmark_net1_inp() -> String {
   let inp =
     #|[TITLE]
@@ -164,8 +167,9 @@ pub fn benchmark_net1_inp() -> String {
 }
 
 ///|
-/// Classic Fujiwara & Khang (1990) Hanoi Water Distribution Benchmark Network.
-/// 1 Reservoir, 31 Demand Junctions, 34 Looped Pipes (SI CMH, Hazen-Williams C=130, uniform base design).
+/// Original `.inp` encoding (Apache-2.0) of the factual Hanoi 32-node engineering test parameters
+/// (1 reservoir, 31 demand junctions, 34 looped pipes, SI CMH, Hazen-Williams C=130).
+/// Physical dimensions from Fujiwara & Khang (1990, DOI: 10.1029/WR026i004p00539); see NOTICE and SOURCES.md.
 pub fn benchmark_hanoi_inp() -> String {
   let inp =
     #|[TITLE]
@@ -306,7 +310,7 @@ pub fn benchmark_prv_darcy_inp() -> String {
 }
 
 ///|
-/// Classic textbook Three-Reservoir Junction analytical benchmark (Darcy-Weisbach, SI LPS).
+/// Original synthetic Three-Reservoir Junction analytical benchmark (Darcy-Weisbach, SI LPS, Apache-2.0).
 pub fn benchmark_three_reservoir_inp() -> String {
   let inp =
     #|[TITLE]

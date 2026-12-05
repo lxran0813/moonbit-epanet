@@ -6,7 +6,7 @@ MoonBit EPANET：完整兼容 EPANET 2.2 核心规范的压力管网水力、PDA
 
 ## 2. 项目简介
 
-MoonBit EPANET 是以完整兼容 EPANET 2.2 压力管网水力与单组分水质规范为最终目标、用纯 MoonBit 编写的求解库与命令行工具。项目解析标准 EPANET 2.2 `.inp` 文件（覆盖全部 10 套美制/公制单位、水泵与变效率曲线、6 类控制阀与止回阀、圆柱/`VolCurve`/`Overflow` 水池、简单 `[CONTROLS]` 与复合 `[RULES]`、`[ENERGY]` 分时电价、全部 4 类 `[MIXING]` 水池混合模型、全部 4 类 `[SOURCES]` 投加及完整 `[REACTIONS]` 动力学），基于 Todini-Pilati 全局梯度算法与最小度稀疏 LU 求解器完成稳态/延时水力与拉格朗日水质模拟，输出独立守恒审计证书、消防水力、N-1 断管排序、快照对比与离线 HTML/SVG 工程报告。核心支持 JS、Wasm-GC、Native 三个后端，基于 `moonc >= 1.0.0-rc1`，零 C FFI、零第三方运行时依赖。
+MoonBit EPANET 是以完整兼容 EPANET 2.2 压力管网水力与单组分水质规范为最终目标、用纯 MoonBit 编写的求解库与命令行工具。项目解析标准 EPANET 2.2 `.inp` 文件（覆盖全部 10 套美制/公制单位、多类别独立模式 `[DEMANDS]`、水泵与变效率曲线、6 类控制阀与止回阀、圆柱/`VolCurve`/`Overflow` 水池、简单 `[CONTROLS]` 与复合 `[RULES]`、`[ENERGY]` 分时电价、全部 4 类 `[MIXING]` 水池混合模型、全部 4 类 `[SOURCES]` 投加及完整 `[REACTIONS]` 动力学），基于 Todini-Pilati 全局梯度算法、事件驱动 EPS 与最小度稀疏 LU 求解器完成稳态/延时水力与拉格朗日水质模拟，输出独立守恒审计证书、消防水力、N-1 断管排序、快照对比、离线 HTML/SVG 与标准 EPANET `.rpt` 工程报告。核心支持 JS、Wasm-GC、Native 三个后端，基于 `moonc >= 1.0.0-rc1`，零 C FFI、零第三方运行时依赖。
 
 ## 3. 项目方向与通用性说明
 
@@ -15,12 +15,12 @@ MoonBit EPANET 是以完整兼容 EPANET 2.2 压力管网水力与单组分水�
 
 ## 4. 预期使用场景
 
-1. **标准 EPANET 2.2 `.inp` 稳态/延时水力与水质求解及离线报告导出**
-   导入合规 EPANET 2.2 `.inp` 文件后调用 `Network::from_inp`、`solve_steady_state`、`solve_eps` 与 `solve_water_quality`，或直接运行 `tools/epanet.cjs solve/eps/svg/report` 与 `cmd/render_report`。工具输出全网水头、压力、流速、变效率泵站电耗/峰谷电费、4 种水池混合模型（`MIXED`/`2COMP`/`FIFO`/`LIFO`）与 `[SOURCES]` 下的水龄/余氯/水源追踪及独立 `AuditCertificate`，并可导出零依赖单文件 SVG 拓扑图或含多曲线时序图与明细表的离线 HTML 工程仪表盘。
+1. **标准 EPANET 2.2 `.inp` 稳态/延时水力与水质求解及多格式报告导出**
+   导入合规 EPANET 2.2 `.inp` 文件后调用 `Network::from_inp`、`solve_steady_state`、`solve_eps` 与 `solve_water_quality`，或直接运行 `tools/epanet.cjs solve/eps/svg/report/rpt` 与 `cmd/render_report`。工具输出全网水头、压力、流速、变效率泵站电耗/峰谷电费、4 种水池混合模型（`MIXED`/`2COMP`/`FIFO`/`LIFO`）与 `[SOURCES]` 下的水龄/余氯/水源追踪及独立 `AuditCertificate`，并可导出零依赖单文件 SVG 拓扑图、离线 HTML 工程仪表盘及标准 EPANET `.rpt` 文本报告。
 2. **爆管 N-1 事故韧性、PDA 真实供水评估与消防水力校核**
    对管网启用 Wagner PDA 后调用 `run_n1_contingency`，逐一关断管段并按关键度排序，自动识别单点断水孤岛、消除 DDA 非物理负压（如 Two-Loop 断管 `P5` 时由 DDA 的 `-2.20e6 m` 修正为物理有界与 `52.8%` 真实供水满足率）；结合 `run_fire_flow_analysis` 在全网最低余压约束下通过区间二分求出各消火栓节点精确最大可用消防流量及全网限制节点。
 3. **管网改造方案的 CI 自动化回归门禁与泵站调度电费核算**
-   在管网扩建、换管或调整 `[RULES]` 泵站调度策略前，用 `Network::validate` 预检拓扑断连、曲线单调性、混合参数与物理越界；运行 `solve_eps` 核算变效率水泵在 `[ENERGY]` 分时电价与峰值需量下的真实运行成本；再调用 `compare_snapshots` 按容差比对基线与候选方案的水头/流量漂移及阀门状态切换，配合 `AuditCertificate` 作为 CI 合并门禁。
+   在管网扩建、换管或调整 `[RULES]` 泵站调度策略前，用 `Network::validate` 预检拓扑断连、曲线单调性、混合参数与物理越界；运行 `solve_eps` 核算变效率水泵在 `[ENERGY]` 分时电价与峰值需量下的真实运行成本及 `[TIMES] STATISTIC` 统计；再调用 `compare_snapshots` 按容差比对基线与候选方案的水头/流量漂移及阀门状态切换，配合 `AuditCertificate` 作为 CI 合并门禁。
 
 ## 5. 拟实现的核心功能（均已实现并通过验证）
 
@@ -31,17 +31,17 @@ MoonBit EPANET 是以完整兼容 EPANET 2.2 压力管网水力与单组分水�
 
 ## 6. 项目原创性说明
 
-全部 `.inp` 解析与序列化器、拓扑预检器、水力物理方程、稀疏 MD-LU 与增广 GGA/虚拟管段 PDA 求解器、`[RULES]` 规则引擎、EPS 与变效率电费核算、全模型拉格朗日水质内核（含 4 种水池混合与 4 种源投加）、消防/N-1/守恒审计及 SVG/HTML 渲染器均为**原创 Clean-Room MoonBit 实现**，不拷贝或链接 EPANET C 源码或任何第三方求解库，不是既有水力引擎的代码移植。
+全部 `.inp` 解析与序列化器、拓扑预检器、水力物理方程、稀疏 MD-LU 与增广 GGA/虚拟管段 PDA 求解器、`[RULES]` 规则引擎、事件驱动 EPS 与变效率电费核算、全模型拉格朗日水质内核（含 4 种水池混合与 4 种源投加）、消防/N-1/守恒审计及 SVG/HTML/文本 `.rpt` 渲染器均为**原创 Clean-Room MoonBit 实现**，不拷贝或链接 EPANET C 源码或任何第三方求解库，不是既有水力引擎的代码移植。
 
 ## 7. 依赖与参考项目说明
 
 - **运行时依赖**：无第三方依赖（仅依赖标准库 `moonbitlang/core`）。
-- **规范与公开基准参考**：`US EPA EPANET 2.2` — https://github.com/USEPA/EPANET2.2 — 许可证：`MIT` / US EPA 2.2 User Manual 公有领域规范（参考 `.inp` 语法、水力/水池混合/源投加/反应/电费规范及公开示例 `Net1.inp`）；经典学术算法与基准算例（Todini & Pilati 1988、Todini 2003、Wagner et al. 1988、Colebrook 1939、Alperovits & Shamir 1977、Fujiwara & Khang 1990）完整引用见仓库 `SOURCES.md`。
+- **规范参考与基准数据来源（零拷贝第三方源码或第三方 `.inp` 文件）**：EPANET 2.2 规范参考 `OpenWaterAnalytics/EPANET`（https://github.com/OpenWaterAnalytics/EPANET ，`MIT`）、`USEPA/EPANET2.2`（https://github.com/USEPA/EPANET2.2 ，`SRC_engines/LICENSE` 为 `MIT`）及美国 EPA 官方手册 `EPA/600/R-20/133`（17 U.S.C. § 105 美国联邦政府公有领域）。仓库 10 个基准分为三类：① 7 个原创合成算例（`three_reservoir`/`prv_darcy`/`pda_gpv`/`rules_tariff`/`tank_mixing`/`grid_10x10`/`multi_zone`，Apache-2.0）；② `net1` 仅重编码美国 EPA 联邦公有领域教学网络参数（Rossman 2000/2020，17 U.S.C. § 105，并在 `NOTICE` 保留上游 MIT 归属说明）；③ `two_loop`/`hanoi` 仅为按学术文献（Alperovits & Shamir 1977、Savic & Walters 1997、Fujiwara & Khang 1990）公开物理尺寸原创编写的 `.inp` 算例（详见 `SOURCES.md` 与 `NOTICE`）。
 - **外部离线对照工具（未链接、未拷贝、未随包分发）**：`Python 3 + NumPy`（`verification/verify_oracle.py`）— 许可证：`BSD-3-Clause`。
-- **本项目许可证**：`Apache-2.0`。
+- **本项目许可证**：`Apache-2.0`（根目录 `LICENSE` 为 OSI 官方 `https://www.apache.org/licenses/LICENSE-2.0.txt` 逐字节原文，CI 持续校验 SHA-256；附 `NOTICE` 归属与数据来源说明）。
 
 ## 8. GitHub 仓库与提交记录
 
 - **仓库链接**：https://github.com/lxran0813/moonbit-epanet
-- **Mooncakes 包**：https://mooncakes.io/docs/lxran0813/epanet （支持 `moon add lxran0813/epanet`）
-- **提交记录**：`main` 分支现有 **24 个有效提交**（无空提交或无意义拆分），含完整 GitHub Actions 三后端检查、测试、打包与 Python+NumPy 独立对照 CI 记录。
+- **Mooncakes 包**：https://mooncakes.io/docs/lxran0813/epanet （已发布 `lxran0813/epanet@0.4.1`，支持 `moon add lxran0813/epanet@0.4.1`）
+- **提交记录**：`main` 分支现有 **26 个有效提交**（无空提交或无意义拆分），含完整 GitHub Actions 三后端检查、测试、打包、`LICENSE` SHA-256 校验与 Python+NumPy 独立对照 CI 记录。

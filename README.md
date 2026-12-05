@@ -4,9 +4,9 @@
 
 - **Repository**: [lxran0813/moonbit-epanet](https://github.com/lxran0813/moonbit-epanet)
 - **Mooncakes Package**: [lxran0813/epanet](https://mooncakes.io/docs/lxran0813/epanet) (`moon add lxran0813/epanet`)
-- **Version & Toolchain**: `v0.4.0` · `moonc >= 1.0.0-rc1` (verified on `moonc v1.0.0-rc1+3c0520448`, `moon 0.1.20261126`)
+- **Version & Toolchain**: `v0.4.1` · `moonc >= 1.0.0-rc1` (verified on `moonc v1.0.0-rc1+3c0520448`, `moon 0.1.20261126`)
 - **Backends**: JavaScript (`js`), WebAssembly GC (`wasm-gc`), and Native (`native`) — zero C FFI, zero third-party runtime dependencies (`moonbitlang/core` only)
-- **License**: Apache-2.0 (`LICENSE`)
+- **License**: Apache-2.0 (verbatim OSI text in [`LICENSE`](LICENSE); attribution & benchmark provenance in [`NOTICE`](NOTICE))
 
 ---
 
@@ -173,4 +173,4 @@ Extended-Period & Water-Quality benchmarks:
 
 ## License & Provenance
 
-Licensed under **Apache-2.0** ([`LICENSE`](LICENSE)). See [`SOURCES.md`](SOURCES.md) for academic algorithm citations and public benchmark attribution.
+Licensed under the **Apache License, Version 2.0** — root [`LICENSE`](LICENSE) is the verbatim, unmodified official OSI Apache-2.0 text (`https://www.apache.org/licenses/LICENSE-2.0.txt`, verified in CI by SHA-256). See [`NOTICE`](NOTICE) and [`SOURCES.md`](SOURCES.md) for complete copyright attribution, upstream EPANET 2.2 specification references, and per-benchmark data provenance.
