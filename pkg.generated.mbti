@@ -27,6 +27,8 @@ pub fn apply_operational_rules(Array[OperationalRule], RuleEvalContext, Map[Stri
 
 pub fn benchmark_grid_10x10_inp() -> String
 
+pub fn benchmark_grid_32x32_inp() -> String
+
 pub fn benchmark_grid_inp(Int32, Int32) -> String
 
 pub fn benchmark_hanoi_inp() -> String
@@ -51,13 +53,19 @@ pub fn cfs_to_flow(Double, FlowUnit) -> Double
 
 pub fn colebrook_white(Double, Double) -> Double
 
+pub fn colebrook_white_with_deriv(Double, Double) -> (Double, Double)
+
 pub fn compare_snapshots(HydraulicSnapshot, HydraulicSnapshot, Double, Double) -> Result[SnapshotDiff, EpanetError]
 
 pub fn compute_audit_certificate(Network, Array[NodeResult], Array[LinkResult], SolveOverrides) -> AuditCertificate
 
 pub fn compute_eps_statistics(EpsResult, TimeStatistic) -> Result[EpsStatisticsReport, EpanetError]
 
+pub fn compute_min_degree_ordering(SparseLinearBuilder) -> Array[Int32]
+
 pub fn darcy_friction_factor(Double, Double) -> Double
+
+pub fn darcy_friction_factor_with_deriv(Double, Double) -> (Double, Double)
 
 pub fn diameter_to_ft(Double, FlowUnit) -> Double
 
@@ -107,6 +115,8 @@ pub fn length_to_ft(Double, FlowUnit) -> Double
 
 pub fn load_benchmark(String) -> Result[Network, EpanetError]
 
+pub fn pipe_wall_mass_transfer_kf_ft_day(Double, Double, Double, Double, Double) -> Double
+
 pub fn pressure_to_head_ft(Double, FlowUnit, Double) -> Double
 
 pub fn pump_power_to_ftlbfs(Double, FlowUnit) -> Double
@@ -123,7 +133,11 @@ pub fn solve_linear_system(Int32, Array[Double], Array[Double], Int32) -> Result
 
 pub fn solve_sparse_linear_system(SparseLinearBuilder, Array[Double], Int32) -> Result[Array[Double], EpanetError]
 
+pub fn solve_sparse_linear_system_with_perm(SparseLinearBuilder, Array[Double], Array[Int32], Int32) -> Result[Array[Double], EpanetError]
+
 pub fn solve_sparse_lu(SparseLinearBuilder, Array[Double], Int32) -> Result[Array[Double], EpanetError]
+
+pub fn solve_sparse_lu_with_perm(SparseLinearBuilder, Array[Double], Array[Int32], Int32) -> Result[Array[Double], EpanetError]
 
 pub fn tank_level_to_vol_ft3(Tank, Double, Array[Curve], FlowUnit) -> Double
 
@@ -213,6 +227,7 @@ pub(all) enum EpanetError {
 pub(all) struct EpsResult {
   units : FlowUnit
   snapshots : Array[HydraulicSnapshot]
+  hydraulic_steps : Array[HydraulicSnapshot]
   summary : EpsSummary
 }
 
@@ -650,12 +665,18 @@ pub(all) struct SimulationOptions {
   trials : Int32
   unbalanced_continue : Int32
   accuracy : Double
+  head_error : Double
+  flow_change : Double
+  damp_limit : Double
+  check_freq : Int32
+  max_check : Int32
   demand_multiplier : Double
   emitter_exponent : Double
   default_pattern : String?
   duration_sec : Int32
   hydraulic_timestep_sec : Int32
   quality_timestep_sec : Int32
+  rule_timestep_sec : Int32
   pattern_timestep_sec : Int32
   pattern_start_sec : Int32
   report_timestep_sec : Int32
@@ -663,6 +684,8 @@ pub(all) struct SimulationOptions {
   start_clocktime_sec : Int32
   statistic : TimeStatistic
   quality_mode : QualityMode
+  diffusivity : Double
+  quality_tolerance : Double
   global_bulk_coeff : Double
   global_wall_coeff : Double
   bulk_reaction_order : Double
@@ -700,6 +723,8 @@ pub(all) struct SolveOverrides {
   link_setting_override : Map[String, Double]
   pump_speed_mult : Map[String, Double]
   extra_demand_user : Map[String, Double]
+  initial_heads_ft : Map[String, Double]
+  initial_flows_cfs : Map[String, Double]
 }
 pub fn SolveOverrides::none() -> Self
 

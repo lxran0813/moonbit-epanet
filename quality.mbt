@@ -20,15 +20,54 @@ priv enum TankMixState {
 const LITERS_PER_FT3 : Double = 28.316846592
 
 ///|
+/// Reference molecular diffusivity of chlorine in water at 20 C (`ft^2/s`, EPANET 2.2 `DIFFUS`).
+const CHLORINE_DIFFUSIVITY_FT2S : Double = 1.3e-8
+
+///|
+/// Compute EPANET 2.2 boundary-layer pipe wall mass-transfer coefficient `kf` (ft/day)
+/// from flow `|Q|` (CFS), pipe diameter `d_ft` (ft), pipe length `l_ft` (ft),
+/// relative kinematic viscosity `rel_visc`, and relative molecular diffusivity `rel_diff`.
+/// Follows Rossman (2020) EPANET 2.2 User Manual Eq. 3.21–3.24 (Notter-Sleicher turbulent
+/// Sherwood correlation for `Re >= 2300`, Edwards laminar correlation for `1 <= Re < 2300`,
+/// and stagnant limit `Sh = 2.0` for `Re < 1`). Returns `0.0` when `rel_diff <= 0.0`.
+pub fn pipe_wall_mass_transfer_kf_ft_day(
+  abs_q_cfs : Double,
+  d_ft : Double,
+  l_ft : Double,
+  rel_visc : Double,
+  rel_diff : Double,
+) -> Double {
+  if rel_diff <= 0.0 || d_ft <= 1.0e-9 {
+    return 0.0
+  }
+  let d_mol = rel_diff * CHLORINE_DIFFUSIVITY_FT2S
+  let nu = WATER_VISCOSITY_FT2S * rel_visc.max(1.0e-6)
+  let sc = nu / d_mol
+  let area = 0.25 * @math.PI * d_ft * d_ft
+  let vel = abs_q_cfs / area
+  let re = vel * d_ft / nu
+  let sh = if re < 1.0 {
+    2.0
+  } else if re >= 2300.0 {
+    0.0149 * @math.pow(re, 0.88) * @math.pow(sc, 1.0 / 3.0)
+  } else {
+    let y = d_ft / l_ft.max(1.0e-6) * re * sc
+    3.65 + 0.0668 * y / (1.0 + 0.04 * @math.pow(y, 2.0 / 3.0))
+  }
+  sh * (d_mol / d_ft) * 86400.0
+}
+
+///|
 /// Compute instantaneous chemical reaction rate `dC/dt` (concentration / day) following
 /// EPANET 2.2 bulk & wall reaction kinetics (arbitrary bulk order, 0th/1st wall order,
-/// and optional limiting potential `c_lim`).
+/// mass-transfer limitation `kf_eff_day = 4 * kf / D`, and optional limiting potential `c_lim`).
 fn reaction_rate_per_day(
   c : Double,
   kb : Double,
   order_b : Double,
   kw_eff : Double,
   order_w : Double,
+  kf_eff : Double,
   c_lim : Double,
 ) -> Double {
   let c_pos = c.max(0.0)
@@ -61,11 +100,22 @@ fn reaction_rate_per_day(
       rb = kb * @math.pow(c_pos, order_b)
     }
   }
-  // Wall reaction rate (pipes only; kw_eff = 4 * kw_ft_day / d_ft)
+  // Wall reaction rate (pipes only; for 1st-order kw_eff already incorporates kf series resistance;
+  // for 0th-order with kf_eff > 0, consumption magnitude is capped by boundary-layer flux kf_eff * C)
   let mut rw = 0.0
   if kw_eff != 0.0 {
     if order_w == 0.0 {
-      rw = if kw_eff < 0.0 && c_pos <= 0.0 { 0.0 } else { kw_eff }
+      if kw_eff < 0.0 {
+        if c_pos <= 0.0 {
+          rw = 0.0
+        } else if kf_eff > 0.0 {
+          rw = -kw_eff.abs().min(kf_eff * c_pos)
+        } else {
+          rw = kw_eff
+        }
+      } else {
+        rw = kw_eff
+      }
     } else {
       rw = kw_eff * c_pos
     }
@@ -83,6 +133,7 @@ fn advance_chemical(
   order_b : Double,
   kw_eff : Double,
   order_w : Double,
+  kf_eff : Double,
   c_lim : Double,
 ) -> Double {
   if kb == 0.0 && kw_eff == 0.0 {
@@ -109,13 +160,16 @@ fn advance_chemical(
   let h = dt_day / n_sub.to_double()
   let mut c = c0.max(0.0)
   for _ in 0..<n_sub {
-    let k1 = reaction_rate_per_day(c, kb, order_b, kw_eff, order_w, c_lim)
+    let k1 = reaction_rate_per_day(
+      c, kb, order_b, kw_eff, order_w, kf_eff, c_lim,
+    )
     let k2 = reaction_rate_per_day(
       (c + 0.5 * h * k1).max(0.0),
       kb,
       order_b,
       kw_eff,
       order_w,
+      kf_eff,
       c_lim,
     )
     let k3 = reaction_rate_per_day(
@@ -124,6 +178,7 @@ fn advance_chemical(
       order_b,
       kw_eff,
       order_w,
+      kf_eff,
       c_lim,
     )
     let k4 = reaction_rate_per_day(
@@ -132,6 +187,7 @@ fn advance_chemical(
       order_b,
       kw_eff,
       order_w,
+      kf_eff,
       c_lim,
     )
     c = (c + h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)).max(0.0)
@@ -285,17 +341,18 @@ fn pop_back_parcels(
 }
 
 ///|
-/// Push a new parcel onto the back of `segs`, coalescing when quality matches within tolerance.
+/// Push a new parcel onto the back of `segs`, coalescing when quality matches within `merge_tol`.
 fn push_parcel_coalesced(
   segs : Array[Parcel],
   vol : Double,
   quality : Double,
+  merge_tol : Double,
 ) -> Unit {
   if vol <= 1.0e-12 {
     return
   }
   let n = segs.length()
-  if n > 0 && (segs[n - 1].quality - quality).abs() < 1.0e-6 {
+  if n > 0 && (segs[n - 1].quality - quality).abs() < merge_tol {
     segs[n - 1].vol_ft3 += vol
   } else {
     segs.push({ vol_ft3: vol, quality, })
@@ -439,17 +496,32 @@ pub fn Network::solve_water_quality(
     }
   }
 
+  // Use complete event-driven hydraulic trajectory (from t=0 across all mid-step events)
+  // while emitting quality snapshots strictly on the reporting timestamps of `eps.snapshots`.
+  let traj = if eps.hydraulic_steps.length() > 0 {
+    eps.hydraulic_steps
+  } else {
+    eps.snapshots
+  }
+  let rep_times : Array[Int32] = []
+  for rs in eps.snapshots {
+    rep_times.push(rs.time_sec)
+  }
+  let merge_tol = (opts.quality_tolerance * 0.01).max(1.0e-6)
+
   // Compile link metadata matching snapshot link order (pipes, pumps, valves)
   let n_pipes = self.pipes.length()
-  let n_links = eps.snapshots[0].links.length()
+  let n_links = traj[0].links.length()
   let pipe_vol_ft3 = Array::make(n_links, 0.0)
+  let pipe_len_ft = Array::make(n_links, 0.0)
+  let pipe_diam_ft = Array::make(n_links, 0.0)
   let pipe_kb = Array::make(n_links, 0.0)
-  let pipe_kw_eff = Array::make(n_links, 0.0)
+  let pipe_kw_ft_day = Array::make(n_links, 0.0)
   let segments : Array[Array[Parcel]] = []
   let seg_flow_dir = Array::make(n_links, 1) // +1: node1->node2, -1: node2->node1
 
   for k in 0..<n_links {
-    let lr = eps.snapshots[0].links[k]
+    let lr = traj[0].links[k]
     let u = node_idx[lr.node1]
     let v = node_idx[lr.node2]
     if k < n_pipes {
@@ -458,6 +530,8 @@ pub fn Network::solve_water_quality(
       let d_ft = diameter_to_ft(p.diameter, units)
       let vol = 0.25 * @math.PI * d_ft * d_ft * l_ft
       pipe_vol_ft3[k] = vol
+      pipe_len_ft[k] = l_ft
+      pipe_diam_ft[k] = d_ft
       let kb = match p.bulk_coeff {
         Some(c) => c
         None => opts.global_bulk_coeff
@@ -479,9 +553,8 @@ pub fn Network::solve_water_quality(
             0.0
           }
       }
-      let kw_ft_day = length_to_ft(kw_user, units)
       pipe_kb[k] = kb
-      pipe_kw_eff[k] = 4.0 * kw_ft_day / d_ft
+      pipe_kw_ft_day[k] = length_to_ft(kw_user, units)
       let init_seg_q = 0.5 * (node_q[u] + node_q[v])
       segments.push([{ vol_ft3: vol, quality: init_seg_q, }])
       seg_flow_dir[k] = if lr.flow < 0.0 { -1 } else { 1 }
@@ -499,7 +572,7 @@ pub fn Network::solve_water_quality(
             Some(src) => {
               let mult = self.pattern_multiplier_at(
                 src.pattern_id,
-                eps.snapshots[0].time_sec,
+                traj[0].time_sec,
               )
               let sval = src.strength * mult
               match src.source_type {
@@ -534,7 +607,7 @@ pub fn Network::solve_water_quality(
     }
     let lvals : Array[(String, Double)] = []
     for k in 0..<n_links {
-      let lr = eps.snapshots[0].links[k]
+      let lr = traj[0].links[k]
       if k < n_pipes {
         let segs = segments[k]
         let mut num = 0.0
@@ -557,13 +630,17 @@ pub fn Network::solve_water_quality(
     })
   }
 
-  // Record t = 0 snapshot
-  record_snapshot(eps.snapshots[0].time_sec)
+  // Record initial snapshot if t=0 is on the reporting schedule
+  let mut rep_idx = 0
+  if rep_idx < rep_times.length() && traj[0].time_sec == rep_times[rep_idx] {
+    record_snapshot(traj[0].time_sec)
+    rep_idx += 1
+  }
 
-  // Step through each hydraulic interval [snap[s].time_sec, snap[s+1].time_sec]
-  for s in 0..<(eps.snapshots.length() - 1) {
-    let cur_snap = eps.snapshots[s]
-    let next_snap = eps.snapshots[s + 1]
+  // Step through every hydraulic interval [traj[s].time_sec, traj[s+1].time_sec]
+  for s in 0..<(traj.length() - 1) {
+    let cur_snap = traj[s]
+    let next_snap = traj[s + 1]
     let t_start = cur_snap.time_sec
     let t_end = next_snap.time_sec
     // Index snapshot nodal demands for [SOURCES] negative-demand inflow & MASS dilution
@@ -574,10 +651,51 @@ pub fn Network::solve_water_quality(
         None => ()
       }
     }
+    // Precompute flow-dependent EPANET 2.2 Sherwood mass-transfer wall kinetics for this hydraulic interval
+    let pipe_kw_eff = Array::make(n_pipes, 0.0)
+    let pipe_kf_eff = Array::make(n_pipes, 0.0)
+    for k in 0..<n_pipes {
+      let kw_fd = pipe_kw_ft_day[k]
+      if kw_fd != 0.0 {
+        let d_ft = pipe_diam_ft[k]
+        let lr = cur_snap.links[k]
+        let abs_q_cfs = if lr.status == Closed {
+          0.0
+        } else {
+          flow_to_cfs(lr.flow, units).abs()
+        }
+        let kf_fd = pipe_wall_mass_transfer_kf_ft_day(
+          abs_q_cfs,
+          d_ft,
+          pipe_len_ft[k],
+          opts.viscosity,
+          opts.diffusivity,
+        )
+        if kf_fd > 0.0 {
+          if (opts.wall_reaction_order - 1.0).abs() < 1.0e-12 {
+            // 1st-order wall reaction with series boundary-layer resistance: kw_eff = (4/D) * kw*kf / (|kw| + kf)
+            let k_series = kw_fd * kf_fd / (kw_fd.abs() + kf_fd)
+            pipe_kw_eff[k] = 4.0 * k_series / d_ft
+          } else {
+            pipe_kw_eff[k] = 4.0 * kw_fd / d_ft
+            pipe_kf_eff[k] = 4.0 * kf_fd / d_ft
+          }
+        } else {
+          // diffusivity == 0 disables film mass-transfer resistance
+          pipe_kw_eff[k] = 4.0 * kw_fd / d_ft
+        }
+      }
+    }
 
     let mut t = t_start
     while t < t_end {
-      let sub_dt = if t + qdt_sec > t_end { t_end - t } else { qdt_sec }
+      let mut next_t = if t + qdt_sec > t_end { t_end } else { t + qdt_sec }
+      if rep_idx < rep_times.length() &&
+        rep_times[rep_idx] > t &&
+        rep_times[rep_idx] < next_t {
+        next_t = rep_times[rep_idx]
+      }
+      let sub_dt = next_t - t
       let dt_s = sub_dt.to_double()
       let dt_hr = dt_s / 3600.0
       let dt_day = dt_s / 86400.0
@@ -622,6 +740,7 @@ pub fn Network::solve_water_quality(
                 opts.bulk_reaction_order,
                 pipe_kw_eff[k],
                 opts.wall_reaction_order,
+                pipe_kf_eff[k],
                 opts.limiting_potential,
               )
             }
@@ -644,6 +763,7 @@ pub fn Network::solve_water_quality(
                     tord,
                     0.0,
                     1.0,
+                    0.0,
                     opts.limiting_potential,
                   )
                 Trace(_) | None => ()
@@ -660,6 +780,7 @@ pub fn Network::solve_water_quality(
                       tord,
                       0.0,
                       1.0,
+                      0.0,
                       opts.limiting_potential,
                     ),
                     advance_chemical(
@@ -669,6 +790,7 @@ pub fn Network::solve_water_quality(
                       tord,
                       0.0,
                       1.0,
+                      0.0,
                       opts.limiting_potential,
                     ),
                   )
@@ -692,6 +814,7 @@ pub fn Network::solve_water_quality(
                       tord,
                       0.0,
                       1.0,
+                      0.0,
                       opts.limiting_potential,
                     )
                   }
@@ -802,6 +925,7 @@ pub fn Network::solve_water_quality(
                   opts.bulk_reaction_order,
                   pipe_kw_eff[k],
                   opts.wall_reaction_order,
+                  pipe_kf_eff[k],
                   opts.limiting_potential,
                 )
               _ => up_q
@@ -956,7 +1080,7 @@ pub fn Network::solve_water_quality(
                 // First pop outflow from front (oldest), then push inflow to back (newest)
                 let kept = pop_front_parcels(segs, out_vol[i], v_min)
                 if in_vol[i] > 1.0e-12 {
-                  push_parcel_coalesced(kept, in_vol[i], c_in)
+                  push_parcel_coalesced(kept, in_vol[i], c_in, merge_tol)
                 }
                 let final_segs = if ovf {
                   let mut tot = 0.0
@@ -978,7 +1102,7 @@ pub fn Network::solve_water_quality(
                 // First pop outflow from back/top (newest), then push inflow onto back/top
                 let kept = pop_back_parcels(segs, out_vol[i], v_min)
                 if in_vol[i] > 1.0e-12 {
-                  push_parcel_coalesced(kept, in_vol[i], c_in)
+                  push_parcel_coalesced(kept, in_vol[i], c_in, merge_tol)
                 }
                 let final_segs = if ovf {
                   let mut tot = 0.0
@@ -1054,7 +1178,7 @@ pub fn Network::solve_water_quality(
           node_q[up]
         }
         let segs = segments[k]
-        push_parcel_coalesced(segs, v_add, q_in)
+        push_parcel_coalesced(segs, v_add, q_in, merge_tol)
         let mut tot = 0.0
         for p in segs {
           tot += p.vol_ft3
@@ -1069,8 +1193,11 @@ pub fn Network::solve_water_quality(
       }
 
       t += sub_dt
+      if rep_idx < rep_times.length() && t == rep_times[rep_idx] {
+        record_snapshot(t)
+        rep_idx += 1
+      }
     }
-    record_snapshot(t_end)
   }
 
   let finals : Array[(String, Double)] = []

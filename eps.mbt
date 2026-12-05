@@ -95,7 +95,83 @@ fn find_next_event_time(
     }
   }
 
-  // 2. Tank reaching max_level (if !can_overflow) or min_level mid-step
+  // 2. [RULES] mid-step time/clocktime/tank-level crossings & optional explicit RULE TIMESTEP
+  if net.rules.length() > 0 {
+    if opts.rule_timestep_sec > 0 {
+      let t_rule = cur_t + opts.rule_timestep_sec
+      if t_rule > cur_t && t_rule < best_t {
+        best_t = t_rule
+      }
+    }
+    for rule in net.rules {
+      for cl in rule.clauses {
+        match (cl.obj, cl.attr, cl.value) {
+          (SystemObj, AttrTime, TimeVal(tc)) =>
+            if tc > cur_t && tc < best_t {
+              best_t = tc
+            }
+          (SystemObj, AttrClockTime, TimeVal(tc)) => {
+            let mut delta = (tc - cur_clock) % 86400
+            if delta <= 0 {
+              delta += 86400
+            }
+            let t_hit = cur_t + delta
+            if t_hit > cur_t && t_hit < best_t {
+              best_t = t_hit
+            }
+          }
+          (NodeObj(nid), AttrLevel, NumVal(thresh)) =>
+            match (tank_by_id.get(nid), tank_q_cfs.get(nid)) {
+              (Some(tk), Some(q_cfs)) => {
+                // Enforce EPANET 2.2 minimum rule timestep deadband to prevent 1-second chattering on hysteresis-free rules
+                let min_rule_dt = if opts.rule_timestep_sec > 0 {
+                  opts.rule_timestep_sec
+                } else {
+                  (opts.hydraulic_timestep_sec / 10).max(60)
+                }
+                let cur_lvl_ft = tank_levels_ft[tk.id]
+                let th_ft = length_to_ft(thresh, units)
+                if q_cfs > 1.0e-9 &&
+                  cur_lvl_ft < th_ft - 1.0e-5 &&
+                  th_ft <= length_to_ft(tk.max_level, units) {
+                  let v_cur = tank_level_to_vol_ft3(
+                    tk,
+                    cur_lvl_ft,
+                    net.curves,
+                    units,
+                  )
+                  let v_th = tank_level_to_vol_ft3(tk, th_ft, net.curves, units)
+                  let raw_dt = @math.ceil((v_th - v_cur) / q_cfs).to_int() + 1
+                  let dt_cross = raw_dt.max(min_rule_dt)
+                  if dt_cross >= 1 && cur_t + dt_cross < best_t {
+                    best_t = cur_t + dt_cross
+                  }
+                } else if q_cfs < -1.0e-9 &&
+                  cur_lvl_ft > th_ft + 1.0e-5 &&
+                  th_ft >= length_to_ft(tk.min_level, units) {
+                  let v_cur = tank_level_to_vol_ft3(
+                    tk,
+                    cur_lvl_ft,
+                    net.curves,
+                    units,
+                  )
+                  let v_th = tank_level_to_vol_ft3(tk, th_ft, net.curves, units)
+                  let raw_dt = @math.ceil((v_cur - v_th) / -q_cfs).to_int() + 1
+                  let dt_cross = raw_dt.max(min_rule_dt)
+                  if dt_cross >= 1 && cur_t + dt_cross < best_t {
+                    best_t = cur_t + dt_cross
+                  }
+                }
+              }
+              _ => ()
+            }
+          _ => ()
+        }
+      }
+    }
+  }
+
+  // 3. Tank reaching max_level (if !can_overflow) or min_level mid-step
   for tk in net.tanks {
     let q_cfs = match tank_q_cfs.get(tk.id) {
       Some(v) => v
@@ -218,6 +294,9 @@ pub fn Network::solve_eps(self : Network) -> Result[EpsResult, EpanetError] {
   }
 
   let snapshots : Array[HydraulicSnapshot] = []
+  let hydraulic_steps : Array[HydraulicSnapshot] = []
+  let prev_heads_ft : Map[String, Double] = Map([])
+  let prev_flows_cfs : Map[String, Double] = Map([])
   let mut all_conv = true
   let mut all_cert = true
   let mut min_p = 1.0e30
@@ -324,6 +403,10 @@ pub fn Network::solve_eps(self : Network) -> Result[EpsResult, EpanetError] {
     }
     ctrl_status.each(fn(k, v) { ov_t.link_status_override[k] = v })
     ctrl_setting.each(fn(k, v) { ov_t.link_setting_override[k] = v })
+    if solved_any {
+      prev_heads_ft.each(fn(k, v) { ov_t.initial_heads_ft[k] = v })
+      prev_flows_cfs.each(fn(k, v) { ov_t.initial_flows_cfs[k] = v })
+    }
 
     // 4. Solve hydraulic step (and enforce tank full/empty inflow/outflow shutoff if needed)
     let mut snap = match self.solve_with_overrides(ov_t) {
@@ -386,6 +469,7 @@ pub fn Network::solve_eps(self : Network) -> Result[EpsResult, EpanetError] {
       last_head[nd.id] = nd.head
       last_pressure[nd.id] = nd.pressure
       last_demand[nd.id] = nd.demand
+      prev_heads_ft[nd.id] = length_to_ft(nd.head, units)
       if nd.kind == JunctionNode {
         if nd.pressure < min_p {
           min_p = nd.pressure
@@ -401,11 +485,20 @@ pub fn Network::solve_eps(self : Network) -> Result[EpsResult, EpanetError] {
     for lr in snap.links {
       last_link_status[lr.id] = lr.status
       last_link_flow[lr.id] = lr.flow
+      prev_flows_cfs[lr.id] = if lr.status == Closed {
+        0.0
+      } else {
+        flow_to_cfs(lr.flow, units)
+      }
       if lr.velocity > max_v {
         max_v = lr.velocity
         max_v_link = lr.id
       }
     }
+    ctrl_setting.each(fn(k, v) { last_link_setting[k] = v })
+
+    // Always record into complete event-driven hydraulic trajectory (used by water quality)
+    hydraulic_steps.push(snap)
 
     // Record snapshot on the scheduled reporting grid (honoring Report Start / Report Timestep)
     if cur_t == next_rep_t || (duration == 0 && cur_t == 0) {
@@ -422,7 +515,12 @@ pub fn Network::solve_eps(self : Network) -> Result[EpsResult, EpanetError] {
         substeps_in_interval = 0
       }
       let nominal_next = next_hyd_t.min(next_rep_t).min(duration)
-      let next_t = if substeps_in_interval < 4 {
+      let max_substeps = if opts.rule_timestep_sec > 0 {
+        (dt / opts.rule_timestep_sec + 4).max(8)
+      } else {
+        8
+      }
+      let next_t = if substeps_in_interval < max_substeps {
         find_next_event_time(self, cur_t, nominal_next, tank_levels_ft, snap)
       } else {
         nominal_next
@@ -534,6 +632,7 @@ pub fn Network::solve_eps(self : Network) -> Result[EpsResult, EpanetError] {
   Ok({
     units,
     snapshots,
+    hydraulic_steps,
     summary: {
       step_count: snapshots.length(),
       event_step_count,
