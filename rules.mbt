@@ -175,7 +175,7 @@ pub fn apply_operational_rules(
         SetStatus(st) => status_out[act.link_id] = st
         SetSetting(v) => {
           setting_out[act.link_id] = v
-          status_out[act.link_id] = Open
+          status_out[act.link_id] = Active
         }
       }
     }

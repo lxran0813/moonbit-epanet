@@ -10,6 +10,15 @@ fn find_next_event_time(
   target_t : Int32,
   tank_levels_ft : Map[String, Double],
   snap : HydraulicSnapshot,
+  last_head : Map[String, Double],
+  last_pressure : Map[String, Double],
+  last_demand : Map[String, Double],
+  last_link_status : Map[String, LinkStatus],
+  last_link_flow : Map[String, Double],
+  last_link_setting : Map[String, Double],
+  last_sys_demand : Double,
+  ctrl_status : Map[String, LinkStatus],
+  ctrl_setting : Map[String, Double],
 ) -> Int32 {
   let opts = net.options
   let units = opts.units
@@ -95,79 +104,97 @@ fn find_next_event_time(
     }
   }
 
-  // 2. [RULES] mid-step time/clocktime/tank-level crossings & optional explicit RULE TIMESTEP
+  // 2. EPANET 2.2 RULE TIMESTEP evaluation clock: project tank levels forward on rule_dt grid
+  //    (default hydraulic_timestep / 10) and only trigger an event substep when a rule action
+  //    actually changes a link status or setting (matching EPANET 2.2 checkrules() with zero chattering).
   if net.rules.length() > 0 {
-    if opts.rule_timestep_sec > 0 {
-      let t_rule = cur_t + opts.rule_timestep_sec
-      if t_rule > cur_t && t_rule < best_t {
-        best_t = t_rule
-      }
+    let rule_dt = if opts.rule_timestep_sec > 0 {
+      opts.rule_timestep_sec
+    } else {
+      (opts.hydraulic_timestep_sec / 10).max(1)
     }
-    for rule in net.rules {
-      for cl in rule.clauses {
-        match (cl.obj, cl.attr, cl.value) {
-          (SystemObj, AttrTime, TimeVal(tc)) =>
-            if tc > cur_t && tc < best_t {
-              best_t = tc
-            }
-          (SystemObj, AttrClockTime, TimeVal(tc)) => {
-            let mut delta = (tc - cur_clock) % 86400
-            if delta <= 0 {
-              delta += 86400
-            }
-            let t_hit = cur_t + delta
-            if t_hit > cur_t && t_hit < best_t {
-              best_t = t_hit
-            }
-          }
-          (NodeObj(nid), AttrLevel, NumVal(thresh)) =>
-            match (tank_by_id.get(nid), tank_q_cfs.get(nid)) {
-              (Some(tk), Some(q_cfs)) => {
-                // Enforce EPANET 2.2 minimum rule timestep deadband to prevent 1-second chattering on hysteresis-free rules
-                let min_rule_dt = if opts.rule_timestep_sec > 0 {
-                  opts.rule_timestep_sec
-                } else {
-                  (opts.hydraulic_timestep_sec / 10).max(60)
-                }
-                let cur_lvl_ft = tank_levels_ft[tk.id]
-                let th_ft = length_to_ft(thresh, units)
-                if q_cfs > 1.0e-9 &&
-                  cur_lvl_ft < th_ft - 1.0e-5 &&
-                  th_ft <= length_to_ft(tk.max_level, units) {
-                  let v_cur = tank_level_to_vol_ft3(
-                    tk,
-                    cur_lvl_ft,
-                    net.curves,
-                    units,
-                  )
-                  let v_th = tank_level_to_vol_ft3(tk, th_ft, net.curves, units)
-                  let raw_dt = @math.ceil((v_th - v_cur) / q_cfs).to_int() + 1
-                  let dt_cross = raw_dt.max(min_rule_dt)
-                  if dt_cross >= 1 && cur_t + dt_cross < best_t {
-                    best_t = cur_t + dt_cross
-                  }
-                } else if q_cfs < -1.0e-9 &&
-                  cur_lvl_ft > th_ft + 1.0e-5 &&
-                  th_ft >= length_to_ft(tk.min_level, units) {
-                  let v_cur = tank_level_to_vol_ft3(
-                    tk,
-                    cur_lvl_ft,
-                    net.curves,
-                    units,
-                  )
-                  let v_th = tank_level_to_vol_ft3(tk, th_ft, net.curves, units)
-                  let raw_dt = @math.ceil((v_cur - v_th) / -q_cfs).to_int() + 1
-                  let dt_cross = raw_dt.max(min_rule_dt)
-                  if dt_cross >= 1 && cur_t + dt_cross < best_t {
-                    best_t = cur_t + dt_cross
-                  }
-                }
-              }
-              _ => ()
-            }
-          _ => ()
+    // Align to integer multiples of rule_dt strictly inside (cur_t, best_t)
+    let first_tick = (cur_t / rule_dt + 1) * rule_dt
+    let mut t_r = first_tick
+    while t_r < best_t {
+      let dt_proj = (t_r - cur_t).to_double()
+      let proj_level_u : Map[String, Double] = Map([])
+      for tk in net.tanks {
+        let q_cfs = match tank_q_cfs.get(tk.id) {
+          Some(v) => v
+          None => 0.0
         }
+        let cur_vol = tank_level_to_vol_ft3(
+          tk,
+          tank_levels_ft[tk.id],
+          net.curves,
+          units,
+        )
+        let next_vol = (cur_vol + q_cfs * dt_proj).max(0.0)
+        let raw_lvl_ft = tank_vol_ft3_to_level_ft(
+          tk,
+          next_vol,
+          net.curves,
+          units,
+        )
+        let min_ft = length_to_ft(tk.min_level, units)
+        let max_ft = length_to_ft(tk.max_level, units)
+        proj_level_u[tk.id] = ft_to_length(
+          raw_lvl_ft.max(min_ft).min(max_ft),
+          units,
+        )
       }
+      let trial_status : Map[String, LinkStatus] = Map([])
+      let trial_setting : Map[String, Double] = Map([])
+      ctrl_status.each(fn(k, v) { trial_status[k] = v })
+      ctrl_setting.each(fn(k, v) { trial_setting[k] = v })
+      let r_ctx : RuleEvalContext = {
+        time_sec: t_r,
+        clocktime_sec: (opts.start_clocktime_sec + t_r) % 86400,
+        node_level: proj_level_u,
+        node_head: last_head,
+        node_pressure: last_pressure,
+        node_demand: last_demand,
+        link_status: last_link_status,
+        link_flow: last_link_flow,
+        link_setting: last_link_setting,
+        system_demand: last_sys_demand,
+      }
+      apply_operational_rules(net.rules, r_ctx, trial_status, trial_setting)
+      let mut changed = false
+      trial_status.each(fn(k, v) {
+        let prev = match ctrl_status.get(k) {
+          Some(s) => s
+          None =>
+            match last_link_status.get(k) {
+              Some(s) => s
+              None => Open
+            }
+        }
+        if prev != v {
+          changed = true
+        }
+      })
+      if !changed {
+        trial_setting.each(fn(k, v) {
+          let prev = match ctrl_setting.get(k) {
+            Some(s) => s
+            None =>
+              match last_link_setting.get(k) {
+                Some(s) => s
+                None => 0.0
+              }
+          }
+          if (prev - v).abs() > 1.0e-9 {
+            changed = true
+          }
+        })
+      }
+      if changed {
+        best_t = t_r
+        break
+      }
+      t_r += rule_dt
     }
   }
 
@@ -350,7 +377,7 @@ pub fn Network::solve_eps(self : Network) -> Result[EpsResult, EpanetError] {
           SetStatus(st) => ctrl_status[ctrl.link_id] = st
           SetSetting(val) => {
             ctrl_setting[ctrl.link_id] = val
-            ctrl_status[ctrl.link_id] = Open
+            ctrl_status[ctrl.link_id] = Active
           }
         }
       }
@@ -515,13 +542,22 @@ pub fn Network::solve_eps(self : Network) -> Result[EpsResult, EpanetError] {
         substeps_in_interval = 0
       }
       let nominal_next = next_hyd_t.min(next_rep_t).min(duration)
-      let max_substeps = if opts.rule_timestep_sec > 0 {
-        (dt / opts.rule_timestep_sec + 4).max(8)
+      let max_substeps = if self.rules.length() > 0 {
+        let rdt = if opts.rule_timestep_sec > 0 {
+          opts.rule_timestep_sec
+        } else {
+          (dt / 10).max(1)
+        }
+        (dt / rdt + 4).max(12)
       } else {
         8
       }
       let next_t = if substeps_in_interval < max_substeps {
-        find_next_event_time(self, cur_t, nominal_next, tank_levels_ft, snap)
+        find_next_event_time(
+          self, cur_t, nominal_next, tank_levels_ft, snap, last_head, last_pressure,
+          last_demand, last_link_status, last_link_flow, last_link_setting, last_sys_demand,
+          ctrl_status, ctrl_setting,
+        )
       } else {
         nominal_next
       }

@@ -756,20 +756,20 @@ pub fn benchmark_multi_zone_inp() -> String {
     #|
     #|[JUNCTIONS]
     #|;ID       Elev    Demand  Pattern
-    #|J_RIV     5.0     0.0     *
-    #|J_LAK     8.0     0.0     *
-    #|J_BOOST   15.0    12.0    *
-    #|J_MID     18.0    0.0     *
+    #|J_RIV     5.0     0.0
+    #|J_LAK     8.0     0.0
+    #|J_BOOST   15.0    12.0
+    #|J_MID     18.0    0.0
     #|J_LOW     10.0    20.0    PAT_RES
     #|J_SOUTH   14.0    15.0    PAT_COM
     #|
     #|[RESERVOIRS]
-    #|River     5.0     *
-    #|Lake      12.0    *
+    #|River     5.0
+    #|Lake      12.0
     #|
     #|[TANKS]
     #|;ID       Elev    InitLvl MinLvl  MaxLvl  Diam    MinVol  VolCurve  Overflow
-    #|T_North   40.0    5.0     1.0     10.0    0.0     0.0     VC_NORTH  NO
+    #|T_North   40.0    5.0     1.0     10.0    12.0    0.0     VC_NORTH  NO
     #|T_South   36.0    6.0     1.0     8.0     14.0    0.0     *         YES
     #|
     #|[PIPES]
@@ -864,7 +864,7 @@ pub fn benchmark_multi_zone_inp() -> String {
     #|Report Timestep     1:00
     #|Report Start        0:00
     #|Start Clocktime     12:00 AM
-    #|Statistic           AVERAGE
+    #|Statistic           AVERAGED
     #|
     #|[OPTIONS]
     #|Units               LPS

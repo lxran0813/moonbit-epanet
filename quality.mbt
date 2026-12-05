@@ -563,31 +563,7 @@ pub fn Network::solve_water_quality(
     }
   }
 
-  // Apply t=0 boundary sources on reservoirs (CONCEN / FLOWPACED / SETPOINT) in Chemical mode
-  match mode {
-    Chemical(_) =>
-      for i in 0..<n_nodes {
-        if node_kind[i] == ReservoirNode {
-          match source_by_node.get(i) {
-            Some(src) => {
-              let mult = self.pattern_multiplier_at(
-                src.pattern_id,
-                traj[0].time_sec,
-              )
-              let sval = src.strength * mult
-              match src.source_type {
-                Concen => node_q[i] = sval
-                FlowPaced => node_q[i] = res_base_q[i] + sval
-                Setpoint => node_q[i] = res_base_q[i].max(sval)
-                Mass => ()
-              }
-            }
-            None => ()
-          }
-        }
-      }
-    _ => ()
-  }
+  // Note: at t=0, EPANET 2.2 reports initial [QUALITY] before [SOURCES] inject during t >= 0 transport.
 
   let snapshots_out : Array[QualitySnapshot] = []
   let mut min_val = 1.0e30
@@ -861,10 +837,43 @@ pub fn Network::solve_water_quality(
         }
       }
 
-      // 2. Release downstream volumes from flowing links & accumulate nodal inflow mass
+      // 2. Release downstream volumes from flowing links & accumulate nodal inflow mass.
+      //    First propagate zero-length links (pumps & valves) instantaneously so downstream
+      //    discharge junctions feed outgoing pipes within the same substep (matching EPANET 2.2).
       let in_vol = Array::make(n_nodes, 0.0)
       let in_mass = Array::make(n_nodes, 0.0)
       let out_vol = Array::make(n_nodes, 0.0)
+      let pre_q = Array::make(n_nodes, 0.0)
+      for i in 0..<n_nodes {
+        pre_q[i] = tank_out_q[i]
+      }
+      let mut pass_zl = 0
+      while pass_zl < 2 {
+        let zl_vol = Array::make(n_nodes, 0.0)
+        let zl_mass = Array::make(n_nodes, 0.0)
+        for k in n_pipes..<n_links {
+          let lr = cur_snap.links[k]
+          if lr.status == Closed {
+            continue
+          }
+          let q_cfs = flow_to_cfs(lr.flow, units)
+          if q_cfs.abs() < 1.0e-7 {
+            continue
+          }
+          let u = node_idx[lr.node1]
+          let v = node_idx[lr.node2]
+          let (up, down) = if q_cfs >= 0.0 { (u, v) } else { (v, u) }
+          let v_move = q_cfs.abs() * dt_s
+          zl_vol[down] += v_move
+          zl_mass[down] += v_move * pre_q[up]
+        }
+        for i in 0..<n_nodes {
+          if node_kind[i] == JunctionNode && zl_vol[i] > 1.0e-12 {
+            pre_q[i] = zl_mass[i] / zl_vol[i]
+          }
+        }
+        pass_zl += 1
+      }
 
       for k in 0..<n_links {
         let lr = cur_snap.links[k]
@@ -880,7 +889,7 @@ pub fn Network::solve_water_quality(
         let (up, down, dir) = if q_cfs >= 0.0 { (u, v, 1) } else { (v, u, -1) }
         let v_move = q_cfs.abs() * dt_s
         out_vol[up] += v_move
-        let up_q = tank_out_q[up]
+        let up_q = pre_q[up]
 
         if k < n_pipes {
           let segs = segments[k]
@@ -977,8 +986,22 @@ pub fn Network::solve_water_quality(
             }
             if tot_in_v > 1.0e-12 {
               node_q[i] = tot_in_m / tot_in_v
-            } else if mode == Age {
-              node_q[i] += dt_hr
+            } else {
+              match mode {
+                Age => node_q[i] += dt_hr
+                Chemical(_) =>
+                  node_q[i] = advance_chemical(
+                    node_q[i],
+                    dt_day,
+                    opts.global_bulk_coeff,
+                    opts.bulk_reaction_order,
+                    0.0,
+                    1.0,
+                    0.0,
+                    opts.limiting_potential,
+                  )
+                Trace(_) | None => ()
+              }
             }
             // Apply booster sources (MASS, FLOWPACED, SETPOINT, or zero-inflow CONCEN)
             match (mode, source_by_node.get(i)) {

@@ -238,7 +238,8 @@ pub fn Network::solve_with_overrides(
     let u = node_index[p.node1]
     let v = node_index[p.node2]
     let st = match ov.link_status_override.get(p.id) {
-      Some(s) => s
+      Some(Closed) => Closed
+      Some(_) => Open
       None => p.initial_status
     }
     links.push({
@@ -272,7 +273,8 @@ pub fn Network::solve_with_overrides(
       Err(e) => return Err(e)
     }
     let st = match ov.link_status_override.get(p.id) {
-      Some(s) => s
+      Some(Closed) => Closed
+      Some(_) => Open
       None => p.initial_status
     }
     let spd_override = match ov.link_setting_override.get(p.id) {
