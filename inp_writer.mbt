@@ -441,6 +441,11 @@ pub fn Network::to_inp(self : Network) -> String {
   sb.write_string(
     "Quality Timestep\t" + format_hms(self.options.quality_timestep_sec) + "\n",
   )
+  if self.options.rule_timestep_sec > 0 {
+    sb.write_string(
+      "Rule Timestep\t" + format_hms(self.options.rule_timestep_sec) + "\n",
+    )
+  }
   sb.write_string(
     "Pattern Timestep\t" + format_hms(self.options.pattern_timestep_sec) + "\n",
   )
@@ -485,6 +490,33 @@ pub fn Network::to_inp(self : Network) -> String {
     )
   }
   sb.write_string("Accuracy\t" + self.options.accuracy.to_string() + "\n")
+  if self.options.head_error > 0.0 {
+    sb.write_string("Headerror\t" + self.options.head_error.to_string() + "\n")
+  }
+  if self.options.flow_change > 0.0 {
+    sb.write_string(
+      "Flowchange\t" + self.options.flow_change.to_string() + "\n",
+    )
+  }
+  if self.options.damp_limit > 0.0 {
+    sb.write_string("Damplimit\t" + self.options.damp_limit.to_string() + "\n")
+  }
+  if self.options.check_freq != 2 {
+    sb.write_string("Checkfreq\t" + self.options.check_freq.to_string() + "\n")
+  }
+  if self.options.max_check != 10 {
+    sb.write_string("Maxcheck\t" + self.options.max_check.to_string() + "\n")
+  }
+  if self.options.diffusivity != 1.0 {
+    sb.write_string(
+      "Diffusivity\t" + self.options.diffusivity.to_string() + "\n",
+    )
+  }
+  if self.options.quality_tolerance != 0.01 {
+    sb.write_string(
+      "Tolerance\t" + self.options.quality_tolerance.to_string() + "\n",
+    )
+  }
   sb.write_string(
     "Demand Multiplier\t" + self.options.demand_multiplier.to_string() + "\n",
   )

@@ -365,12 +365,18 @@ pub(all) struct SimulationOptions {
   trials : Int32
   unbalanced_continue : Int32 // 0 = STOP, >0 = CONTINUE extra damped trials
   accuracy : Double
+  head_error : Double // 0.0 = disabled, >0 = max allowed nodal head error (user length units)
+  flow_change : Double // 0.0 = disabled, >0 = max allowed link flow change (user flow units)
+  damp_limit : Double // 0.0 = disabled, >0 = EPANET 2.2 damping threshold
+  check_freq : Int32 // EPANET 2.2 status-check frequency (default 2)
+  max_check : Int32 // EPANET 2.2 max trials before status checks stop (default 10)
   demand_multiplier : Double
   emitter_exponent : Double
   default_pattern : String?
   duration_sec : Int32
   hydraulic_timestep_sec : Int32
   quality_timestep_sec : Int32
+  rule_timestep_sec : Int32 // 0 = auto (hydraulic_timestep / 10 when [RULES] exist)
   pattern_timestep_sec : Int32
   pattern_start_sec : Int32
   report_timestep_sec : Int32
@@ -378,6 +384,8 @@ pub(all) struct SimulationOptions {
   start_clocktime_sec : Int32
   statistic : TimeStatistic
   quality_mode : QualityMode
+  diffusivity : Double // relative molecular diffusivity (1.0 = Cl in water; 0.0 = no wall film resistance)
+  quality_tolerance : Double // water-quality parcel coalescing tolerance (default 0.01)
   global_bulk_coeff : Double // 1/day
   global_wall_coeff : Double // ft/day or m/day (1st order) or mass/area/day (0th order)
   bulk_reaction_order : Double // default 1.0
@@ -576,6 +584,7 @@ pub(all) struct EpsStatisticsReport {
 pub(all) struct EpsResult {
   units : FlowUnit
   snapshots : Array[HydraulicSnapshot]
+  hydraulic_steps : Array[HydraulicSnapshot] // complete event-driven hydraulic trajectory from t=0
   summary : EpsSummary
 }
 
@@ -716,12 +725,18 @@ pub fn SimulationOptions::default() -> SimulationOptions {
     trials: 80,
     unbalanced_continue: 0,
     accuracy: 0.000001,
+    head_error: 0.0,
+    flow_change: 0.0,
+    damp_limit: 0.0,
+    check_freq: 2,
+    max_check: 10,
     demand_multiplier: 1.0,
     emitter_exponent: 0.5,
     default_pattern: None,
     duration_sec: 0,
     hydraulic_timestep_sec: 3600,
     quality_timestep_sec: 300,
+    rule_timestep_sec: 0,
     pattern_timestep_sec: 3600,
     pattern_start_sec: 0,
     report_timestep_sec: 3600,
@@ -729,6 +744,8 @@ pub fn SimulationOptions::default() -> SimulationOptions {
     start_clocktime_sec: 0,
     statistic: StatNone,
     quality_mode: None,
+    diffusivity: 1.0,
+    quality_tolerance: 0.01,
     global_bulk_coeff: 0.0,
     global_wall_coeff: 0.0,
     bulk_reaction_order: 1.0,

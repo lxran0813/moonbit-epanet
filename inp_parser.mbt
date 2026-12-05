@@ -1120,6 +1120,12 @@ fn parse_inp_inner(
               )
               opts = { ..opts, quality_timestep_sec: sec, }
             }
+            "RULE TIMESTEP" => {
+              let sec = parse_epanet_time_sec(
+                toks, 2, line_no, section, pair, false,
+              )
+              opts = { ..opts, rule_timestep_sec: sec, }
+            }
             "PATTERN TIMESTEP" => {
               let sec = parse_epanet_time_sec(
                 toks, 2, line_no, section, pair, false,
@@ -1196,6 +1202,34 @@ fn parse_inp_inner(
             let a = parse_f64_strict(toks[1], line_no, section, "ACCURACY")
             opts = { ..opts, accuracy: a, }
           }
+          "HEADERROR" => {
+            let v = parse_f64_strict(toks[1], line_no, section, "HEADERROR")
+            opts = { ..opts, head_error: v, }
+          }
+          "FLOWCHANGE" => {
+            let v = parse_f64_strict(toks[1], line_no, section, "FLOWCHANGE")
+            opts = { ..opts, flow_change: v, }
+          }
+          "DAMPLIMIT" => {
+            let v = parse_f64_strict(toks[1], line_no, section, "DAMPLIMIT")
+            opts = { ..opts, damp_limit: v, }
+          }
+          "CHECKFREQ" => {
+            let v = parse_i32_strict(toks[1], line_no, section, "CHECKFREQ")
+            opts = { ..opts, check_freq: v, }
+          }
+          "MAXCHECK" => {
+            let v = parse_i32_strict(toks[1], line_no, section, "MAXCHECK")
+            opts = { ..opts, max_check: v, }
+          }
+          "DIFFUSIVITY" => {
+            let v = parse_f64_strict(toks[1], line_no, section, "DIFFUSIVITY")
+            opts = { ..opts, diffusivity: v, }
+          }
+          "TOLERANCE" => {
+            let v = parse_f64_strict(toks[1], line_no, section, "TOLERANCE")
+            opts = { ..opts, quality_tolerance: v, }
+          }
           "VISCOSITY" => {
             let v = parse_f64_strict(toks[1], line_no, section, "VISCOSITY")
             opts = { ..opts, viscosity: v, }
@@ -1259,6 +1293,26 @@ fn parse_inp_inner(
                 "PRESSURE EXPONENT" => {
                   let pe = parse_f64_strict(toks[2], line_no, section, pair)
                   opts = { ..opts, pressure_exponent: pe, }
+                }
+                "HEAD ERROR" => {
+                  let v = parse_f64_strict(toks[2], line_no, section, pair)
+                  opts = { ..opts, head_error: v, }
+                }
+                "FLOW CHANGE" => {
+                  let v = parse_f64_strict(toks[2], line_no, section, pair)
+                  opts = { ..opts, flow_change: v, }
+                }
+                "DAMP LIMIT" => {
+                  let v = parse_f64_strict(toks[2], line_no, section, pair)
+                  opts = { ..opts, damp_limit: v, }
+                }
+                "CHECK FREQ" => {
+                  let v = parse_i32_strict(toks[2], line_no, section, pair)
+                  opts = { ..opts, check_freq: v, }
+                }
+                "MAX CHECK" => {
+                  let v = parse_i32_strict(toks[2], line_no, section, pair)
+                  opts = { ..opts, max_check: v, }
                 }
                 _ => ()
               }

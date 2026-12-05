@@ -34,9 +34,52 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
   if self.options.trials <= 0 {
     return Err(ValidationError("INVALID_TRIALS", "trials must be >= 1"))
   }
+  if self.options.head_error < 0.0 || !self.options.head_error.is_finite() {
+    return Err(
+      ValidationError("INVALID_HEADERROR", "head_error must be finite and >= 0"),
+    )
+  }
+  if self.options.flow_change < 0.0 || !self.options.flow_change.is_finite() {
+    return Err(
+      ValidationError(
+        "INVALID_FLOWCHANGE", "flow_change must be finite and >= 0",
+      ),
+    )
+  }
+  if self.options.damp_limit < 0.0 || !self.options.damp_limit.is_finite() {
+    return Err(
+      ValidationError("INVALID_DAMPLIMIT", "damp_limit must be finite and >= 0"),
+    )
+  }
+  if self.options.check_freq <= 0 {
+    return Err(ValidationError("INVALID_CHECKFREQ", "check_freq must be >= 1"))
+  }
+  if self.options.max_check <= 0 {
+    return Err(ValidationError("INVALID_MAXCHECK", "max_check must be >= 1"))
+  }
+  if self.options.diffusivity < 0.0 || !self.options.diffusivity.is_finite() {
+    return Err(
+      ValidationError(
+        "INVALID_DIFFUSIVITY", "diffusivity must be finite and >= 0",
+      ),
+    )
+  }
+  if self.options.quality_tolerance < 0.0 ||
+    !self.options.quality_tolerance.is_finite() {
+    return Err(
+      ValidationError(
+        "INVALID_TOLERANCE", "quality_tolerance must be finite and >= 0",
+      ),
+    )
+  }
   if self.options.hydraulic_timestep_sec <= 0 {
     return Err(
       ValidationError("INVALID_TIMESTEP", "hydraulic_timestep_sec must be > 0"),
+    )
+  }
+  if self.options.rule_timestep_sec < 0 {
+    return Err(
+      ValidationError("INVALID_RULE_TIMESTEP", "rule_timestep_sec must be >= 0"),
     )
   }
   if self.options.demand_model == PDA {
