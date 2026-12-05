@@ -44,4 +44,4 @@ MoonBit EPANET 是以完整兼容 EPANET 2.2 压力管网水力与单组分水�
 
 - **仓库链接**：https://github.com/lxran0813/moonbit-epanet
 - **Mooncakes 包**：https://mooncakes.io/docs/lxran0813/epanet （已发布 `lxran0813/epanet@0.6.0`，支持 `moon add lxran0813/epanet@0.6.0`）
-- **提交记录**：`main` 分支现有 **35 个有效提交**（无空提交或无意义拆分），含完整 GitHub Actions 三后端检查、124 项测试、包归档 9 项变异门禁、23 项 CLI 契约、外部包消费者验证、`LICENSE` SHA-256 校验、Python+NumPy 及官方 EPANET 2.2 C 引擎交叉验证 CI 记录。
+- **提交记录**：`main` 分支现有 **36 个有效提交**（无空提交或无意义拆分），含完整 GitHub Actions 三后端检查、124 项测试、包归档 9 项变异门禁、23 项 CLI 契约、外部包消费者验证、`LICENSE` SHA-256 校验、Python+NumPy 及官方 EPANET 2.2 C 引擎交叉验证 CI 记录。

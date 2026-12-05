@@ -80,7 +80,7 @@ jobs:
 
       - name: Run Python+NumPy oracle and official US EPA EPANET 2.2 C engine cross-verification
         run: |
-          python3 -m pip install --quiet numpy wntr==1.5.0
+          python3 -m pip install --quiet numpy six wntr==1.5.0
           python3 verification/verify_oracle.py
           python3 verification/verify_epanet22.py
 
