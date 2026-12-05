@@ -1,48 +1,12 @@
 ///|
-/// Exact Colebrook-White / Hagen-Poiseuille / Dunlop transitional Darcy-Weisbach friction factor.
-/// Matches US EPA EPANET 2.2 flow regimes while converging turbulent Colebrook-White to machine precision.
-pub fn darcy_friction_factor(
-  reynolds : Double,
-  rel_roughness : Double,
-) -> Double {
-  if reynolds <= 0.0 {
-    return 64.0
-  }
-  if reynolds <= 2000.0 {
-    // Hagen-Poiseuille laminar flow
-    return 64.0 / reynolds
-  }
-  let eps = if rel_roughness < 0.0 { 0.0 } else { rel_roughness }
-  if reynolds >= 4000.0 {
-    return colebrook_white(reynolds, eps)
-  }
-  // Smooth cubic transition between Re=2000 (laminar) and Re=4000 (turbulent),
-  // matching EPANET 2.2 Dunlop/cubic interpolation behavior for C1 continuity.
-  let f2000 = 64.0 / 2000.0
-  let f4000 = colebrook_white(4000.0, eps)
-  let df2000 = -64.0 / (2000.0 * 2000.0)
-  // Numerical slope of turbulent f at Re=4000
-  let h = 1.0
-  let df4000 = (
-      colebrook_white(4000.0 + h, eps) - colebrook_white(4000.0 - h, eps)
-    ) /
-    (2.0 * h)
-  let span = 2000.0
-  let t = (reynolds - 2000.0) / span
-  let t2 = t * t
-  let t3 = t2 * t
-  let h00 = 2.0 * t3 - 3.0 * t2 + 1.0
-  let h10 = t3 - 2.0 * t2 + t
-  let h01 = -2.0 * t3 + 3.0 * t2
-  let h11 = t3 - t2
-  h00 * f2000 + h10 * span * df2000 + h01 * f4000 + h11 * span * df4000
-}
-
-///|
 /// Solve the implicit Colebrook-White equation:
 /// `1/sqrt(f) = -2 * log10(rel_roughness / 3.7 + 2.51 / (Re * sqrt(f)))`
 /// Seeded by Swamee-Jain and iterated with Newton's method on `x = 1/sqrt(f)` to `< 1e-13`.
-pub fn colebrook_white(reynolds : Double, rel_roughness : Double) -> Double {
+/// Returns `(f, df/dRe)` using exact implicit differentiation of Colebrook-White.
+pub fn colebrook_white_with_deriv(
+  reynolds : Double,
+  rel_roughness : Double,
+) -> (Double, Double) {
   let eps = if rel_roughness < 0.0 { 0.0 } else { rel_roughness }
   let re = if reynolds < 2000.0 { 2000.0 } else { reynolds }
   // Swamee-Jain initial approximation for x = 1 / sqrt(f)
@@ -58,7 +22,70 @@ pub fn colebrook_white(reynolds : Double, rel_roughness : Double) -> Double {
     let dg = 1.0 + 2.0 * (2.51 / re) / (a * ln10)
     x -= g / dg
   }
-  1.0 / (x * x)
+  let f = 1.0 / (x * x)
+  // Exact implicit differentiation of x + (2/ln10)*ln(eps/3.7 + 2.51*x/Re) = 0
+  let a = eps / 3.7 + 2.51 * x / re
+  let dx_dre = 5.02 * x / (re * (ln10 * re * a + 5.02))
+  let df_dre = -2.0 / (x * x * x) * dx_dre
+  (f, df_dre)
+}
+
+///|
+/// Solve the implicit Colebrook-White equation to `< 1e-13` accuracy.
+pub fn colebrook_white(reynolds : Double, rel_roughness : Double) -> Double {
+  colebrook_white_with_deriv(reynolds, rel_roughness).0
+}
+
+///|
+/// Exact Colebrook-White / Hagen-Poiseuille / C1 Hermite transitional Darcy-Weisbach
+/// friction factor and exact analytical derivative `(f, df/dRe)`.
+pub fn darcy_friction_factor_with_deriv(
+  reynolds : Double,
+  rel_roughness : Double,
+) -> (Double, Double) {
+  if reynolds <= 0.0 {
+    return (64.0, 0.0)
+  }
+  if reynolds <= 2000.0 {
+    // Hagen-Poiseuille laminar flow: f = 64 / Re
+    return (64.0 / reynolds, -64.0 / (reynolds * reynolds))
+  }
+  let eps = if rel_roughness < 0.0 { 0.0 } else { rel_roughness }
+  if reynolds >= 4000.0 {
+    return colebrook_white_with_deriv(reynolds, eps)
+  }
+  // Exact C1 cubic Hermite transition between Re=2000 (laminar) and Re=4000 (turbulent)
+  let f2000 = 64.0 / 2000.0
+  let df2000 = -64.0 / (2000.0 * 2000.0)
+  let (f4000, df4000) = colebrook_white_with_deriv(4000.0, eps)
+  let span = 2000.0
+  let t = (reynolds - 2000.0) / span
+  let t2 = t * t
+  let t3 = t2 * t
+  let h00 = 2.0 * t3 - 3.0 * t2 + 1.0
+  let h10 = t3 - 2.0 * t2 + t
+  let h01 = -2.0 * t3 + 3.0 * t2
+  let h11 = t3 - t2
+  let f = h00 * f2000 + h10 * span * df2000 + h01 * f4000 + h11 * span * df4000
+  let dh00 = 6.0 * t2 - 6.0 * t
+  let dh10 = 3.0 * t2 - 4.0 * t + 1.0
+  let dh01 = -6.0 * t2 + 6.0 * t
+  let dh11 = 3.0 * t2 - 2.0 * t
+  let df_dre = (
+      dh00 * f2000 + dh10 * span * df2000 + dh01 * f4000 + dh11 * span * df4000
+    ) /
+    span
+  (f, df_dre)
+}
+
+///|
+/// Exact Colebrook-White / Hagen-Poiseuille / C1 Hermite transitional Darcy-Weisbach friction factor.
+/// Matches US EPA EPANET 2.2 flow regimes while converging turbulent Colebrook-White to machine precision.
+pub fn darcy_friction_factor(
+  reynolds : Double,
+  rel_roughness : Double,
+) -> Double {
+  darcy_friction_factor_with_deriv(reynolds, rel_roughness).0
 }
 
 ///|
@@ -175,16 +202,10 @@ pub fn eval_pipe_headloss(
           friction_factor: f,
         }
       } else {
-        let f = darcy_friction_factor(re, rel_eps)
+        let (f, df_dre) = darcy_friction_factor_with_deriv(re, rel_eps)
         let hf = k_darcy * f * abs_q * q_cfs
-        // Derivative including df/dQ via central finite difference on Re
-        let dq = abs_q * 1.0e-5 + 1.0e-9
-        let re_p = (abs_q + dq) / area * diam_ft / nu
-        let re_m = (abs_q - dq).max(1.0e-12) / area * diam_ft / nu
-        let f_p = darcy_friction_factor(re_p, rel_eps)
-        let f_m = darcy_friction_factor(re_m, rel_eps)
-        let df_dq = (f_p - f_m) / (abs_q + dq - (abs_q - dq).max(1.0e-12))
-        let dhf = k_darcy * (2.0 * f * abs_q + df_dq * abs_q * abs_q)
+        // Exact analytical derivative: d(k*f*|Q|*Q)/dQ = k * |Q| * (2*f + Re * df/dRe)
+        let dhf = k_darcy * abs_q * (2.0 * f + re * df_dre)
         let hm = k_minor_factor * abs_q * q_cfs
         let dhm = 2.0 * k_minor_factor * abs_q
         {

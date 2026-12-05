@@ -159,7 +159,9 @@ pub fn solve_linear_system(
 /// Compute a symmetric Approximate Minimum-Degree (AMD/MD) fill-reducing permutation
 /// for the sparse hydraulic Jacobian, deferring zero-diagonal augmented saddle-point
 /// rows/columns (`PRV`/`PSV` Lagrange multipliers) to the tail.
-fn compute_min_degree_ordering(builder : SparseLinearBuilder) -> Array[Int32] {
+pub fn compute_min_degree_ordering(
+  builder : SparseLinearBuilder,
+) -> Array[Int32] {
   let n = builder.n
   let adj : Array[Map[Int32, Bool]] = []
   let deferred : Array[Bool] = Array::make(n, false)
@@ -238,20 +240,19 @@ fn compute_min_degree_ordering(builder : SparseLinearBuilder) -> Array[Int32] {
 }
 
 ///|
-/// Solve sparse linear system `A * x = b` directly using Approximate Minimum-Degree (MD)
-/// fill-reducing ordering and sparse scaled partial-pivoting LU elimination.
-/// Preserves exact numerical stability on indefinite augmented PRV/PSV saddle-point systems
-/// while avoiding `O(N^2)` dense allocation on large municipal pipe networks.
-pub fn solve_sparse_lu(
+/// Solve sparse linear system `A * x = b` directly using a caller-supplied fill-reducing
+/// permutation `perm` and sparse scaled partial-pivoting LU elimination.
+/// Allows GGA iterations with unchanged sparsity structure to reuse the MD ordering.
+pub fn solve_sparse_lu_with_perm(
   builder : SparseLinearBuilder,
   b : Array[Double],
+  perm : Array[Int32],
   iter_num : Int32,
 ) -> Result[Array[Double], EpanetError] {
   let n = builder.n
   if n == 0 {
     return Ok([])
   }
-  let perm = compute_min_degree_ordering(builder)
   let inv_perm = Array::make(n, 0)
   for new_i in 0..<n {
     inv_perm[perm[new_i]] = new_i
@@ -412,12 +413,30 @@ pub fn solve_sparse_lu(
 }
 
 ///|
-/// Solve a sparse linear system assembled with `SparseLinearBuilder`, automatically
-/// selecting cache-resident dense elimination for small systems (`n <= 40`) and
-/// MD-ordered sparse LU elimination (`solve_sparse_lu`) for larger networks (`n > 40`).
-pub fn solve_sparse_linear_system(
+/// Solve sparse linear system `A * x = b` directly using Approximate Minimum-Degree (MD)
+/// fill-reducing ordering and sparse scaled partial-pivoting LU elimination.
+/// Preserves exact numerical stability on indefinite augmented PRV/PSV saddle-point systems
+/// while avoiding `O(N^2)` dense allocation on large municipal pipe networks.
+pub fn solve_sparse_lu(
   builder : SparseLinearBuilder,
   b : Array[Double],
+  iter_num : Int32,
+) -> Result[Array[Double], EpanetError] {
+  let n = builder.n
+  if n == 0 {
+    return Ok([])
+  }
+  let perm = compute_min_degree_ordering(builder)
+  solve_sparse_lu_with_perm(builder, b, perm, iter_num)
+}
+
+///|
+/// Solve a sparse linear system using a precomputed MD permutation when `n > 40`,
+/// or cache-resident dense Gaussian elimination when `n <= 40`.
+pub fn solve_sparse_linear_system_with_perm(
+  builder : SparseLinearBuilder,
+  b : Array[Double],
+  perm : Array[Int32],
   iter_num : Int32,
 ) -> Result[Array[Double], EpanetError] {
   let n = builder.n
@@ -432,5 +451,21 @@ pub fn solve_sparse_linear_system(
     }
     return solve_linear_system(n, dense, b, iter_num)
   }
-  solve_sparse_lu(builder, b, iter_num)
+  if perm.length() == n {
+    solve_sparse_lu_with_perm(builder, b, perm, iter_num)
+  } else {
+    solve_sparse_lu(builder, b, iter_num)
+  }
+}
+
+///|
+/// Solve a sparse linear system assembled with `SparseLinearBuilder`, automatically
+/// selecting cache-resident dense elimination for small systems (`n <= 40`) and
+/// MD-ordered sparse LU elimination (`solve_sparse_lu`) for larger networks (`n > 40`).
+pub fn solve_sparse_linear_system(
+  builder : SparseLinearBuilder,
+  b : Array[Double],
+  iter_num : Int32,
+) -> Result[Array[Double], EpanetError] {
+  solve_sparse_linear_system_with_perm(builder, b, [], iter_num)
 }

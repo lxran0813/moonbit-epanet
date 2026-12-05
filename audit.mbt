@@ -180,8 +180,8 @@ pub fn compute_audit_certificate(
             }
           FCV =>
             if lr.status == Active {
-              // Report flow target discrepancy scaled to ft-equivalent or zero if flow matches
-              (lr.flow - raw_set).abs()
+              // Active FCV enforces flow Q == raw_set (checked in user flow units below)
+              0.0
             } else {
               let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
               (hl_actual_ft - ev.headloss_ft).abs()
@@ -214,6 +214,20 @@ pub fn compute_audit_certificate(
     if err_user > max_hl_err {
       max_hl_err = err_user
       max_hl_link = lr.id
+    }
+    if lr.kind == ValveLink && lr.status == Active {
+      let vl = valve_map[lr.id]
+      if vl.valve_type == FCV {
+        let raw_set = match ov.link_setting_override.get(vl.id) {
+          Some(s) => s
+          None => vl.setting
+        }
+        let fcv_flow_err = (lr.flow - raw_set).abs()
+        if fcv_flow_err > max_mass_err {
+          max_mass_err = fcv_flow_err
+          max_mass_node = lr.id
+        }
+      }
     }
   }
 
@@ -323,6 +337,13 @@ pub fn Network::run_fire_flow_analysis(
         None => 1.0
       }
       ov.reservoir_head_mult[r.id] = m
+    }
+    for p in self.pumps {
+      let m = match p.speed_pattern_id {
+        Some(pid) => self.pattern_multiplier_at(Some(pid), 0)
+        None => 1.0
+      }
+      ov.pump_speed_mult[p.id] = m
     }
     ov.extra_demand_user[nid] = q_add
     match self.solve_with_overrides(ov) {
@@ -463,6 +484,20 @@ pub fn Network::run_n1_contingency(
     let ov = SolveOverrides::none()
     for j in self.junctions {
       ov.demand_override_by_node[j.id] = self.junction_demand_at(j, 0)
+    }
+    for r in self.reservoirs {
+      let m = match r.head_pattern_id {
+        Some(pid) => self.pattern_multiplier_at(Some(pid), 0)
+        None => 1.0
+      }
+      ov.reservoir_head_mult[r.id] = m
+    }
+    for pm in self.pumps {
+      let m = match pm.speed_pattern_id {
+        Some(pid) => self.pattern_multiplier_at(Some(pid), 0)
+        None => 1.0
+      }
+      ov.pump_speed_mult[pm.id] = m
     }
     ov.link_status_override[p.id] = Closed
     match self.solve_with_overrides(ov) {

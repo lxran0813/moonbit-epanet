@@ -42,6 +42,8 @@ pub(all) struct SolveOverrides {
   link_setting_override : Map[String, Double]
   pump_speed_mult : Map[String, Double]
   extra_demand_user : Map[String, Double]
+  initial_heads_ft : Map[String, Double]
+  initial_flows_cfs : Map[String, Double]
 }
 
 ///|
@@ -56,6 +58,8 @@ pub fn SolveOverrides::none() -> SolveOverrides {
     link_setting_override: Map([]),
     pump_speed_mult: Map([]),
     extra_demand_user: Map([]),
+    initial_heads_ft: Map([]),
+    initial_flows_cfs: Map([]),
   }
 }
 
@@ -407,6 +411,12 @@ pub fn Network::solve_with_overrides(
   avg_fixed_head = avg_fixed_head / (n_tot - nj).to_double()
 
   let heads = Array::make(n_tot, avg_fixed_head)
+  for i in 0..<nj {
+    match ov.initial_heads_ft.get(nodes[i].id) {
+      Some(h0) => if h0.is_finite() { heads[i] = h0 }
+      None => ()
+    }
+  }
   for i in nj..<n_tot {
     heads[i] = nodes[i].fixed_head_ft
   }
@@ -416,30 +426,42 @@ pub fn Network::solve_with_overrides(
     if statuses[k] == Closed {
       flows[k] = 0.0
     } else {
-      match links[k].kind {
-        PipeLink => {
-          let area = 0.25 * @math.PI * links[k].diam_ft * links[k].diam_ft
-          flows[k] = area * 1.0 // 1 ft/s initial guess
-        }
-        PumpLink =>
-          match links[k].pump_curve {
-            Some(PowerLaw(h0, r, n)) => {
-              let q_est = @math.pow((h0 * 0.25 / r).max(1.0e-6), 1.0 / n)
-              flows[k] = q_est * links[k].pump_speed
-            }
-            Some(Piecewise(pts)) => {
-              let mid = pts[pts.length() / 2].0
-              flows[k] = if mid > 0.0 { mid * links[k].pump_speed } else { 1.0 }
-            }
-            _ => flows[k] = 1.0
-          }
-        ValveLink =>
-          match links[k].valve_type {
-            Some(FCV) => flows[k] = links[k].valve_setting_internal.max(1.0e-4)
-            _ => {
+      match ov.initial_flows_cfs.get(links[k].id) {
+        Some(q0) if q0.is_finite() && q0.abs() > 1.0e-7 => flows[k] = q0
+        _ =>
+          match links[k].kind {
+            PipeLink => {
               let area = 0.25 * @math.PI * links[k].diam_ft * links[k].diam_ft
-              flows[k] = area * 1.0
+              flows[k] = area * 1.0 // 1 ft/s initial guess
             }
+            PumpLink =>
+              match links[k].pump_curve {
+                Some(PowerLaw(h0, r, n)) => {
+                  let q_est = @math.pow((h0 * 0.25 / r).max(1.0e-6), 1.0 / n)
+                  flows[k] = q_est * links[k].pump_speed
+                }
+                Some(Piecewise(pts)) => {
+                  let mid = pts[pts.length() / 2].0
+                  flows[k] = if mid > 0.0 {
+                    mid * links[k].pump_speed
+                  } else {
+                    1.0
+                  }
+                }
+                _ => flows[k] = 1.0
+              }
+            ValveLink =>
+              match links[k].valve_type {
+                Some(FCV) =>
+                  flows[k] = links[k].valve_setting_internal.max(1.0e-4)
+                _ => {
+                  let area = 0.25 *
+                    @math.PI *
+                    links[k].diam_ft *
+                    links[k].diam_ft
+                  flows[k] = area * 1.0
+                }
+              }
           }
       }
     }
@@ -464,12 +486,24 @@ pub fn Network::solve_with_overrides(
     }
   }
 
-  // GGA outer iteration loop (honors [OPTIONS] UNBALANCED CONTINUE N extra damped trials)
+  // GGA outer iteration loop (honors [OPTIONS] UNBALANCED CONTINUE N, HEADERROR, FLOWCHANGE, DAMPLIMIT, CHECKFREQ, MAXCHECK)
   let base_trials = if opts.trials < 10 { 10 } else { opts.trials }
   let max_trials = base_trials + opts.unbalanced_continue.max(0)
+  let head_error_limit_ft = if opts.head_error > 0.0 {
+    length_to_ft(opts.head_error, units)
+  } else {
+    1.0e-5
+  }
+  let flow_change_limit_cfs = if opts.flow_change > 0.0 {
+    flow_to_cfs(opts.flow_change, units)
+  } else {
+    0.0
+  }
   let mut converged = false
   let mut iters_done : Int32 = 0
   let mut rel_flow_change = 1.0
+  let mut cached_md_perm : Array[Int32] = []
+  let mut perm_dirty = true
 
   for iter in 1..<=max_trials {
     iters_done = iter
@@ -685,9 +719,14 @@ pub fn Network::solve_with_overrides(
       }
     }
 
-    // Solve for new nodal heads & active PRV/PSV flows (dense for small, MD sparse LU for large)
+    // Solve for new nodal heads & active PRV/PSV flows (dense for small, cached MD sparse LU for large)
     let sol = if dim > 0 {
-      match solve_sparse_linear_system(mat, rhs, iter) {
+      if dim > 40 && (perm_dirty || cached_md_perm.length() != dim) {
+        cached_md_perm = compute_min_degree_ordering(mat)
+        perm_dirty = false
+      }
+      match
+        solve_sparse_linear_system_with_perm(mat, rhs, cached_md_perm, iter) {
         Ok(x) => x
         Err(e) => return Err(e)
       }
@@ -928,13 +967,18 @@ pub fn Network::solve_with_overrides(
       }
     }
 
-    // Compute convergence metric: sum(|dQ|) / sum(|Q|) and max head change
+    // Compute convergence metric: sum(|dQ|) / sum(|Q|), max head change, and max link flow change
     let mut sum_dq = 0.0
     let mut sum_q = 0.0
     let mut max_dh_iter = 0.0
+    let mut max_dq_iter = 0.0
     for k in 0..<n_links {
-      sum_dq += (new_flows[k] - flows[k]).abs()
+      let dq_k = (new_flows[k] - flows[k]).abs()
+      sum_dq += dq_k
       sum_q += new_flows[k].abs()
+      if dq_k > max_dq_iter {
+        max_dq_iter = dq_k
+      }
     }
     if is_pda {
       for i in 0..<nj {
@@ -951,9 +995,14 @@ pub fn Network::solve_with_overrides(
       }
     }
     rel_flow_change = if sum_q > 1.0e-12 { sum_dq / sum_q } else { sum_dq }
+    if status_changed {
+      perm_dirty = true
+    }
 
-    // Mild damping if late iterations oscillate due to steep curves or UNBALANCED CONTINUE phase
-    let damp = if iter > base_trials ||
+    // Damping: honor EPANET 2.2 [OPTIONS] DAMPLIMIT (0.6 relaxation) + late-trial oscillation damping
+    let damp = if opts.damp_limit > 0.0 && rel_flow_change <= opts.damp_limit {
+      0.6
+    } else if iter > base_trials ||
       (iter > 35 && rel_flow_change > opts.accuracy * 10.0) {
       0.55
     } else {
@@ -981,9 +1030,15 @@ pub fn Network::solve_with_overrides(
       }
     }
 
+    let flow_change_ok = if flow_change_limit_cfs > 0.0 {
+      max_dq_iter <= flow_change_limit_cfs
+    } else {
+      true
+    }
     if !status_changed &&
       rel_flow_change <= opts.accuracy &&
-      max_dh_iter <= 1.0e-5 {
+      max_dh_iter <= head_error_limit_ft &&
+      flow_change_ok {
       // Also confirm link headloss residual is small before declaring convergence
       let mut max_hl_err = 0.0
       for k in 0..<n_links {
@@ -1040,19 +1095,15 @@ pub fn Network::solve_with_overrides(
           max_hl_err = err
         }
       }
-      // Also confirm nodal continuity residual (especially under Wagner PDA)
+      // Also confirm nodal continuity residual (especially under Wagner PDA) in O(N + M)
       let mut max_pda_mass_err = 0.0
       if is_pda {
+        let pda_net_in = Array::make(n_tot, 0.0)
+        for k in 0..<n_links {
+          pda_net_in[links[k].v] += flows[k]
+          pda_net_in[links[k].u] -= flows[k]
+        }
         for i in 0..<nj {
-          let mut net_in = 0.0
-          for k in 0..<n_links {
-            if links[k].v == i {
-              net_in += flows[k]
-            }
-            if links[k].u == i {
-              net_in -= flows[k]
-            }
-          }
           let p_head = heads[i] - nodes[i].elev_ft
           let (d_act, _) = eval_pda_demand(
             nodes[i].demand_cfs,
@@ -1066,7 +1117,7 @@ pub fn Network::solve_with_overrides(
           } else {
             0.0
           }
-          let merr = (net_in - (d_act + qe)).abs()
+          let merr = (pda_net_in[i] - (d_act + qe)).abs()
           if merr > max_pda_mass_err {
             max_pda_mass_err = merr
           }
@@ -1083,9 +1134,14 @@ pub fn Network::solve_with_overrides(
     return Err(ConvergenceFailure(iters_done, rel_flow_change))
   }
 
-  // Build user-unit NodeResults and LinkResults
+  // Build user-unit NodeResults and LinkResults (O(N + M) net-inflow accumulation)
   let pmin_out_ft = pressure_to_head_ft(opts.minimum_pressure, units, sp_grav)
   let preq_out_ft = pressure_to_head_ft(opts.required_pressure, units, sp_grav)
+  let node_net_in = Array::make(n_tot, 0.0)
+  for k in 0..<n_links {
+    node_net_in[links[k].v] += flows[k]
+    node_net_in[links[k].u] -= flows[k]
+  }
   let node_results : Array[NodeResult] = []
   for i in 0..<n_tot {
     let nd = nodes[i]
@@ -1112,15 +1168,7 @@ pub fn Network::solve_with_overrides(
       }
     } else {
       // For reservoirs and tanks, net demand = inflow - outflow (negative means net supply into system)
-      let mut net_in = 0.0
-      for k in 0..<n_links {
-        if links[k].v == i {
-          net_in += flows[k]
-        }
-        if links[k].u == i {
-          net_in -= flows[k]
-        }
-      }
+      let net_in = node_net_in[i]
       (net_in, net_in)
     }
     let dem_u = cfs_to_flow(eff_demand_cfs, units)
