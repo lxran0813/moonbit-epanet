@@ -19,6 +19,7 @@ Verifies:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -29,6 +30,8 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 import numpy as np
+
+OFFICIAL_APACHE_2_0_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
 
 FT_PER_M = 3.280839895013123
 M_PER_FT = 0.3048
@@ -402,8 +405,30 @@ def build_benchmark_oracles() -> Dict[str, Tuple[Dict[str, float], Dict[str, flo
     return oracles
 
 
+def verify_license_integrity(root: Path) -> None:
+    """Verify LICENSE matches the verbatim official OSI Apache-2.0 text byte-for-byte."""
+    lic_path = root / "LICENSE"
+    notice_path = root / "NOTICE"
+    mod_path = root / "moon.mod"
+    assert lic_path.exists(), "Missing LICENSE file at repository root"
+    assert notice_path.exists(), "Missing NOTICE file at repository root"
+    raw = lic_path.read_bytes()
+    normalized = raw.replace(b"\r\n", b"\n")
+    assert raw == normalized, "LICENSE must use LF line endings without CRLF drift"
+    digest = hashlib.sha256(raw).hexdigest()
+    assert digest == OFFICIAL_APACHE_2_0_SHA256, (
+        f"LICENSE does not match verbatim official OSI Apache-2.0 text: "
+        f"got sha256={digest}, expected {OFFICIAL_APACHE_2_0_SHA256}"
+    )
+    assert 'license = "Apache-2.0"' in mod_path.read_text(encoding="utf-8"), (
+        'moon.mod must declare license = "Apache-2.0"'
+    )
+    print(f"  PASS {'LICENSE':16s} | verbatim OSI Apache-2.0 verified (sha256={digest[:16]}..., 11358 bytes) + NOTICE present")
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
+    verify_license_integrity(root)
 
     js_bin = root / "_build" / "js" / "release" / "build" / "cmd" / "solve_benchmark" / "solve_benchmark.js"
     wasm_bin = root / "_build" / "wasm-gc" / "release" / "build" / "cmd" / "solve_benchmark" / "solve_benchmark.wasm"

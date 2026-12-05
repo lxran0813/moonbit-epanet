@@ -1,0 +1,63 @@
+MoonBit EPANET (lxran0813/epanet)
+Copyright 2026 lxran0813
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+All MoonBit source code, CLI tooling, test suites, HTML/SVG/text renderers,
+and verification scripts in this repository are original clean-room works
+authored for this project, with zero third-party runtime dependencies beyond
+the MoonBit standard library (moonbitlang/core).
+
+-------------------------------------------------------------------------------
+Benchmark & Reference Data Provenance Notices
+-------------------------------------------------------------------------------
+
+1. Original Synthetic Benchmarks (Apache-2.0, Copyright 2026 lxran0813)
+   The following benchmark networks, .inp files, and generators were authored
+   entirely from scratch for moonbit-epanet and are licensed under Apache-2.0:
+   - three_reservoir (benchmark_three_reservoir_inp in benchmarks.mbt)
+   - prv_darcy (examples/prv_darcy.inp, benchmark_prv_darcy_inp)
+   - pda_gpv (examples/pda_gpv.inp, benchmark_pda_gpv_inp)
+   - rules_tariff (examples/rules_tariff.inp, benchmark_rules_tariff_inp)
+   - tank_mixing (examples/tank_mixing.inp, benchmark_tank_mixing_inp)
+   - grid_10x10 / benchmark_grid_inp (benchmarks.mbt)
+   - multi_zone (examples/multi_zone.inp, benchmark_multi_zone_inp)
+
+2. U.S. EPA EPANET "Net1" Tutorial Network (examples/net1.inp, benchmark_net1_inp)
+   The network parameters in examples/net1.inp and benchmark_net1_inp are a
+   minimal re-encoding of the canonical Net1 tutorial network originally
+   authored by Lewis A. Rossman at the U.S. Environmental Protection Agency
+   (EPA/600/R-00/057, 2000; retained in EPANET 2.2 User Manual,
+   EPA/600/R-20/133, 2020, https://usepa.github.io/EPANET2.2/). As a work of
+   the U.S. Federal Government prepared as part of official duties, it is in
+   the Public Domain under 17 U.S.C. § 105 (also explicitly recorded as
+   "Contributions in the Public Domain: Lewis Rossman; Version 2.0: Lewis
+   Rossman" in OpenWaterAnalytics/EPANET AUTHORS and
+   USEPA/EPANET2.2/SRC_engines/CONTRIBUTORS).
+
+   Upstream EPANET 2.2 reference distributions (no source code copied or linked):
+   - OpenWaterAnalytics/EPANET (https://github.com/OpenWaterAnalytics/EPANET)
+     MIT License, Copyright (c) 2019 (See AUTHORS)
+   - USEPA/EPANET2.2 (https://github.com/USEPA/EPANET2.2)
+     Engine under MIT License (SRC_engines/LICENSE, Copyright (c) 2017 (see AUTHORS));
+     User Manual (EPA/600/R-20/133) in U.S. Government Public Domain (17 U.S.C. § 105).
+
+3. Academic Literature Factual Parameter Tables (two_loop, hanoi)
+   - two_loop (examples/two_loop.inp, benchmark_two_loop_inp):
+     Original .inp encoding authored for moonbit-epanet (Apache-2.0) using
+     only the uncopyrightable factual engineering test-problem dimensions
+     (node elevations/demands, pipe lengths, connectivity, Hazen-Williams
+     C=130) from E. Alperovits & U. Shamir (1977), Water Resources Research
+     13(6):885-900 (DOI: 10.1029/WR013i006p00885), paired with the standard
+     discrete commercial pipe diameter set from D. A. Savic & G. A. Walters
+     (1997), J. Water Resour. Plann. Manage. 123(2):67-77
+     (DOI: 10.1061/(ASCE)0733-9496(1997)123:2(67)), plus original synthetic
+     [COORDINATES] and [OPTIONS].
+   - hanoi (benchmark_hanoi_inp in benchmarks.mbt):
+     Original .inp encoding authored for moonbit-epanet (Apache-2.0) using
+     only the uncopyrightable factual engineering test-problem dimensions
+     (31 nodal demands, reservoir head 100 m, 34 pipe lengths/connectivity,
+     C=130, commercial pipe diameters 304.8-1016 mm) from O. Fujiwara &
+     D. B. Khang (1990), Water Resources Research 26(4):539-549
+     (DOI: 10.1029/WR026i004p00539), plus original [OPTIONS].
+   No third-party .inp files, external benchmark archive files, copyrighted
+   publication text, or third-party code are copied or redistributed.
