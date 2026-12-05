@@ -19,7 +19,7 @@ Benchmark & Reference Data Provenance Notices
    - pda_gpv (examples/pda_gpv.inp, benchmark_pda_gpv_inp)
    - rules_tariff (examples/rules_tariff.inp, benchmark_rules_tariff_inp)
    - tank_mixing (examples/tank_mixing.inp, benchmark_tank_mixing_inp)
-   - grid_10x10 / benchmark_grid_inp (benchmarks.mbt)
+   - grid_10x10 / grid_32x32 / benchmark_grid_inp (benchmarks.mbt)
    - multi_zone (examples/multi_zone.inp, benchmark_multi_zone_inp)
 
 2. U.S. EPA EPANET "Net1" Tutorial Network (examples/net1.inp, benchmark_net1_inp)

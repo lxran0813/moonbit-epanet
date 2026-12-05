@@ -564,6 +564,42 @@ def main() -> int:
         f"> MIXED={snap5['J_M']:.3f} (ref={ref_mixed:.3f}) > FIFO={snap5['J_F']:.3f} | cross_backend: max|dC|={max_tm_cross:.3e}"
     )
 
+    # Cross-backend verification of large-scale 1,025-node / 1,985-link municipal grid (grid_32x32)
+    g32_snaps = {}
+    for bname, cmd in backends:
+        env = os.environ.copy()
+        env["EPANET_BENCHMARK"] = "grid_32x32"
+        env["EPANET_MODE"] = "steady"
+        rc, out, err = run_cmd(cmd, env, root)
+        if rc != 0:
+            print(f"FAIL [{bname}/grid_32x32]: exit={rc}, stderr={err}", file=sys.stderr)
+            return 1
+        data = json.loads(out)
+        assert data["ok"] is True
+        snap = data["snapshot"]
+        assert snap["converged"] is True and snap["audit"]["certified"] is True
+        assert len(snap["nodes"]) == 1025 and len(snap["links"]) == 1985
+        assert snap["audit"]["max_mass_imbalance"] < 1e-7
+        assert snap["audit"]["max_headloss_residual"] < 1e-6
+        assert snap["audit"]["min_pressure"] > 10.0
+        g32_snaps[bname] = snap
+    g32_base = g32_snaps[backends[0][0]]
+    g32_cross_h = 0.0
+    g32_cross_q = 0.0
+    for bname, sb in g32_snaps.items():
+        if bname == backends[0][0]:
+            continue
+        for n0, nb in zip(g32_base["nodes"], sb["nodes"]):
+            g32_cross_h = max(g32_cross_h, abs(n0["head"] - nb["head"]))
+        for l0, lb in zip(g32_base["links"], sb["links"]):
+            g32_cross_q = max(g32_cross_q, abs(l0["flow"] - lb["flow"]))
+    assert g32_cross_h < 1e-8 and g32_cross_q < 1e-7
+    print(
+        f"  PASS {'grid_32x32':16s} | nodes=1025 links=1985 iters={g32_base['iterations']:2d} | "
+        f"mass_err={g32_base['audit']['max_mass_imbalance']:.3e} | "
+        f"cross_backend: max|dH|={g32_cross_h:.3e}, max|dQ|={g32_cross_q:.3e}"
+    )
+
     # Verify Node.js CLI (tools/epanet.cjs) end-to-end
     cli = root / "tools" / "epanet.cjs"
     print("Running Node.js CLI end-to-end integration tests...")

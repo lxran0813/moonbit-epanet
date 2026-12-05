@@ -676,6 +676,75 @@ pub fn benchmark_grid_10x10_inp() -> String {
 }
 
 ///|
+/// 32x32 large-scale looped municipal grid (1,025 nodes, 1,985 links, active inlet PRV)
+/// with 300 mm distribution mains and 0.25 LPS nodal demands, exercising cached MD Sparse LU
+/// and O(N + M) Jacobian assembly with physically positive pressures across all 1,024 junctions.
+pub fn benchmark_grid_32x32_inp() -> String {
+  let rows = 32
+  let cols = 32
+  let sb = StringBuilder()
+  sb.write_string("[TITLE]\n")
+  sb.write_string(
+    "Large-Scale Looped Municipal Grid 32x32 (1025 Nodes, 1985 Links, Active PRV)\n\n",
+  )
+  sb.write_string("[JUNCTIONS]\n;ID\tElev\tDemand\n")
+  for r in 0..<rows {
+    for c in 0..<cols {
+      let id = "N_" + r.to_string() + "_" + c.to_string()
+      let elev = 10.0 + 0.15 * (r + c).to_double()
+      sb.write_string(id + "\t" + elev.to_string() + "\t0.25\n")
+    }
+  }
+  sb.write_string("\n[RESERVOIRS]\nR0\t95.0\n")
+  sb.write_string(
+    "\n[PIPES]\n;ID\tNode1\tNode2\tLength\tDiam\tRough\tMinor\tStatus\n",
+  )
+  for r in 0..<rows {
+    for c in 0..<cols {
+      let cur = "N_" + r.to_string() + "_" + c.to_string()
+      let diam = if r == 0 || c == 0 { "400.0" } else { "300.0" }
+      if c + 1 < cols {
+        let right = "N_" + r.to_string() + "_" + (c + 1).to_string()
+        sb.write_string(
+          "PH_" +
+          r.to_string() +
+          "_" +
+          c.to_string() +
+          "\t" +
+          cur +
+          "\t" +
+          right +
+          "\t150.0\t" +
+          diam +
+          "\t130.0\t0.0\tOpen\n",
+        )
+      }
+      if r + 1 < rows {
+        let down = "N_" + (r + 1).to_string() + "_" + c.to_string()
+        sb.write_string(
+          "PV_" +
+          r.to_string() +
+          "_" +
+          c.to_string() +
+          "\t" +
+          cur +
+          "\t" +
+          down +
+          "\t150.0\t" +
+          diam +
+          "\t130.0\t0.0\tOpen\n",
+        )
+      }
+    }
+  }
+  sb.write_string("\n[VALVES]\nV_PRV\tR0\tN_0_0\t500.0\tPRV\t60.0\t0.0\n")
+  sb.write_string(
+    "\n[OPTIONS]\nUnits\tLPS\nHeadloss\tH-W\nTrials\t80\nAccuracy\t0.0000001\n\n[END]\n",
+  )
+  sb.to_string()
+}
+
+///|
 /// Complex Multi-Source, Multi-Tank Municipal EPANET 2.2 Benchmark (`multi_zone`):
 /// 2 reservoirs, 2 elevated tanks (T_North: 2COMP 0.30 + VolCurve + Diam=0; T_South: FIFO + Overflow YES),
 /// 2 variable-efficiency pumps, multi-category [DEMANDS] with independent patterns, active PRV + GPV + CV,
@@ -824,7 +893,7 @@ pub fn benchmark_multi_zone_inp() -> String {
 ///|
 /// Parse and return a named built-in benchmark network:
 /// `"two_loop"`, `"net1"`, `"hanoi"`, `"prv_darcy"`, `"three_reservoir"`,
-/// `"pda_gpv"`, `"rules_tariff"`, `"tank_mixing"`, `"grid_10x10"`, or `"multi_zone"`.
+/// `"pda_gpv"`, `"rules_tariff"`, `"tank_mixing"`, `"grid_10x10"`, `"grid_32x32"`, or `"multi_zone"`.
 pub fn load_benchmark(name : String) -> Result[Network, EpanetError] {
   match name {
     "two_loop" => Network::from_inp(benchmark_two_loop_inp())
@@ -836,6 +905,7 @@ pub fn load_benchmark(name : String) -> Result[Network, EpanetError] {
     "rules_tariff" => Network::from_inp(benchmark_rules_tariff_inp())
     "tank_mixing" => Network::from_inp(benchmark_tank_mixing_inp())
     "grid_10x10" => Network::from_inp(benchmark_grid_10x10_inp())
+    "grid_32x32" => Network::from_inp(benchmark_grid_32x32_inp())
     "multi_zone" => Network::from_inp(benchmark_multi_zone_inp())
     _ => Err(UnknownElement("benchmark: " + name))
   }

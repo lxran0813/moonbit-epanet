@@ -698,3 +698,273 @@ test "multi_zone full EPANET 2.2 integration benchmark, .rpt report, and round-t
     1.0e-6,
   )
 }
+
+///|
+test "analytical Darcy-Weisbach Colebrook-White and Hermite transition derivatives match finite difference" {
+  let eps = 0.0005
+  // Test laminar (Re=1200), transitional (2500, 3000, 3500), and turbulent (1e4, 1e5, 1e6)
+  for re in [1200.0, 2500.0, 3000.0, 3500.0, 10000.0, 100000.0, 1000000.0] {
+    let (_, df_analyt) = @epanet.darcy_friction_factor_with_deriv(re, eps)
+    let h = re * 1.0e-6
+    let fp = @epanet.darcy_friction_factor(re + h, eps)
+    let fm = @epanet.darcy_friction_factor(re - h, eps)
+    let df_num = (fp - fm) / (2.0 * h)
+    let tol = df_num.abs() * 1.0e-5 + 1.0e-12
+    assert_near_v3(df_analyt, df_num, tol)
+  }
+}
+
+///|
+test "EPANET 2.2 [OPTIONS] HEADERROR, FLOWCHANGE, DAMPLIMIT, CHECKFREQ, MAXCHECK, DIFFUSIVITY, TOLERANCE & RULE TIMESTEP round-trip" {
+  let inp =
+    #|[TITLE]
+    #|Extended EPANET 2.2 Options Round-Trip
+    #|[JUNCTIONS]
+    #|J1 10.0 20.0
+    #|[RESERVOIRS]
+    #|R1 60.0
+    #|[PIPES]
+    #|P1 R1 J1 500.0 200.0 130.0 0.0 Open
+    #|[TIMES]
+    #|Duration 2:00
+    #|Hydraulic Timestep 1:00
+    #|Rule Timestep 0:10
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Accuracy 0.00001
+    #|Headerror 0.0005
+    #|Flowchange 0.0005
+    #|Damplimit 0.01
+    #|Checkfreq 3
+    #|Maxcheck 12
+    #|Diffusivity 0.85
+    #|Tolerance 0.005
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  assert_near_v3(net.options.head_error, 0.0005, 1.0e-12)
+  assert_near_v3(net.options.flow_change, 0.0005, 1.0e-12)
+  assert_near_v3(net.options.damp_limit, 0.01, 1.0e-12)
+  assert_eq(net.options.check_freq, 3)
+  assert_eq(net.options.max_check, 12)
+  assert_near_v3(net.options.diffusivity, 0.85, 1.0e-12)
+  assert_near_v3(net.options.quality_tolerance, 0.005, 1.0e-12)
+  assert_eq(net.options.rule_timestep_sec, 600)
+
+  let snap = net.solve_steady_state().unwrap()
+  assert_true(snap.converged && snap.audit.certified)
+
+  let rt = @epanet.Network::from_inp(net.to_inp()).unwrap()
+  assert_near_v3(rt.options.head_error, 0.0005, 1.0e-12)
+  assert_near_v3(rt.options.flow_change, 0.0005, 1.0e-12)
+  assert_near_v3(rt.options.damp_limit, 0.01, 1.0e-12)
+  assert_eq(rt.options.check_freq, 3)
+  assert_eq(rt.options.max_check, 12)
+  assert_near_v3(rt.options.diffusivity, 0.85, 1.0e-12)
+  assert_near_v3(rt.options.quality_tolerance, 0.005, 1.0e-12)
+  assert_eq(rt.options.rule_timestep_sec, 600)
+}
+
+///|
+test "EPANET 2.2 Sherwood boundary-layer mass-transfer wall kinetics (Diffusivity 1.0 vs 0.0)" {
+  // Single pipe: L=1000 m, D=200 mm (0.656168 ft), Q=31.4159265 LPS (v=1.0 m/s, tau=1000 s)
+  // Global Wall = -1.0 m/day (1st-order), Global Bulk = 0.0
+  // Compare DIFFUSIVITY 0.0 (pure kw_eff = 4*kw/D) vs DIFFUSIVITY 1.0 (series resistance with Sherwood kf)
+  let make_wall_inp = fn(diff_str : String) {
+    let head =
+      #|[JUNCTIONS]
+      #|J1 0.0 31.41592653589793
+      #|[RESERVOIRS]
+      #|R1 100.0
+      #|[PIPES]
+      #|P1 R1 J1 1000.0 200.0 130.0 0.0 Open
+      #|[QUALITY]
+      #|R1 2.0
+      #|J1 2.0
+      #|[REACTIONS]
+      #|Global Bulk 0.0
+      #|Global Wall -1.0
+      #|[TIMES]
+      #|Duration 1:00
+      #|Hydraulic Timestep 1:00
+      #|Quality Timestep 0:01
+      #|[OPTIONS]
+      #|Units LPS
+      #|Headloss H-W
+      #|Quality Chlorine mg/L
+      #|Diffusivity 
+    head + diff_str + "\n[END]\n"
+  }
+  let n0 = @epanet.Network::from_inp(make_wall_inp("0.0")).unwrap()
+  let q0 = n0.solve_water_quality(n0.solve_eps().unwrap()).unwrap()
+  let c_no_mt = find_q_val(q0.final_node_values, "J1")
+
+  let n1 = @epanet.Network::from_inp(make_wall_inp("1.0")).unwrap()
+  let q1 = n1.solve_water_quality(n1.solve_eps().unwrap()).unwrap()
+  let c_with_mt = find_q_val(q1.final_node_values, "J1")
+
+  // Exact analytical check:
+  // Without mass transfer: kw_eff = 4 * (-1.0 m/day) / (0.2 m) = -20.0 / day
+  let tau_day = 1000.0 / 86400.0
+  let exp_no_mt = 2.0 * @math.exp(-20.0 * tau_day)
+  assert_near_v3(c_no_mt, exp_no_mt, 3.0e-3)
+
+  // With Sherwood mass transfer: kf_ft_day finite -> |k_series| < |kw| -> slower decay -> c_with_mt > c_no_mt!
+  let q_cfs = @epanet.flow_to_cfs(31.41592653589793, @epanet.LPS)
+  let d_ft = @epanet.diameter_to_ft(200.0, @epanet.LPS)
+  let l_ft = @epanet.length_to_ft(1000.0, @epanet.LPS)
+  let kw_ft_day = @epanet.length_to_ft(-1.0, @epanet.LPS)
+  let kf_ft_day = @epanet.pipe_wall_mass_transfer_kf_ft_day(
+    q_cfs, d_ft, l_ft, 1.0, 1.0,
+  )
+  assert_true(kf_ft_day > 1.0 && kf_ft_day < 100.0)
+  let kw_eff_mt = 4.0 *
+    (kw_ft_day * kf_ft_day / (kw_ft_day.abs() + kf_ft_day)) /
+    d_ft
+  let exp_with_mt = 2.0 * @math.exp(kw_eff_mt * tau_day)
+  assert_true(c_with_mt > c_no_mt + 0.05)
+  assert_near_v3(c_with_mt, exp_with_mt, 3.0e-3)
+}
+
+///|
+test "event-coupled water quality honors mid-step controls and Report Start > 0" {
+  // Two symmetric reservoirs: RA (C=2.0 mg/L) via PA and RB (C=0.0 mg/L) via PB feeding J1 (Q=20 LPS).
+  // Short pipes (10 m, D=200 mm -> travel time ~30 s) so J1 responds immediately to link status.
+  // At 0:00..0:30 both open -> J1 = 1.0 mg/L. At 0:30 PB closes -> only RA supplies -> J1 = 2.0 mg/L BEFORE 1:00!
+  // Also set Report Start = 1:00 so eps.snapshots only starts at 1:00, verifying quality integrates from t=0!
+  let inp =
+    #|[TITLE]
+    #|Mid-step Event-Coupled Quality & Report Start Test
+    #|[JUNCTIONS]
+    #|J1 0.0 20.0
+    #|[RESERVOIRS]
+    #|RA 50.0
+    #|RB 50.0
+    #|[PIPES]
+    #|PA RA J1 10.0 200.0 130.0 0.0 Open
+    #|PB RB J1 10.0 200.0 130.0 0.0 Open
+    #|[CONTROLS]
+    #|LINK PB CLOSED AT TIME 0:30
+    #|[QUALITY]
+    #|RA 2.0
+    #|RB 0.0
+    #|J1 0.0
+    #|[TIMES]
+    #|Duration 2:00
+    #|Hydraulic Timestep 1:00
+    #|Quality Timestep 0:02
+    #|Report Timestep 1:00
+    #|Report Start 1:00
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Quality Chlorine mg/L
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  let eps = net.solve_eps().unwrap()
+  // Reporting grid: [1:00, 2:00] (2 snapshots), while hydraulic_steps includes t=0, 0:30, 1:00, 2:00!
+  assert_eq(eps.snapshots.length(), 2)
+  assert_eq(eps.snapshots[0].time_sec, 3600)
+  assert_true(eps.hydraulic_steps.length() >= 4)
+  assert_true(eps.summary.event_step_count >= 1)
+
+  let q = net.solve_water_quality(eps).unwrap()
+  assert_eq(q.snapshots.length(), 2)
+  assert_eq(q.snapshots[0].time_sec, 3600)
+  assert_eq(q.snapshots[1].time_sec, 7200)
+  // Because PB closed at 0:30 (halfway through hour 0..1), by t=1:00 J1 MUST already be ~2.0 mg/L!
+  // (Without hydraulic_steps coupling, it would have stayed 1.0 mg/L at t=1:00!)
+  assert_near_v3(find_q_val(q.snapshots[0].node_values, "J1"), 2.0, 1.0e-3)
+  assert_near_v3(find_q_val(q.snapshots[1].node_values, "J1"), 2.0, 1.0e-3)
+}
+
+///|
+test "[RULES] live SETTING premise, mid-step clocktime trigger, and patterned-pump N-1 consistency" {
+  // Rule 1 reduces pump speed setting to 0.75 at 0:30 (mid-hour);
+  // Rule 2 inspects PUMP PMP1 SETTING < 0.80 at 1:00 and closes bypass pipe P_BYP!
+  let inp =
+    #|[TITLE]
+    #|Live Rule SETTING Premise & Mid-Step Clocktime Rule
+    #|[JUNCTIONS]
+    #|J1 10.0 0.0
+    #|J2 10.0 20.0
+    #|[RESERVOIRS]
+    #|R1 10.0
+    #|[PIPES]
+    #|P1 J1 J2 300.0 250.0 130.0 0.0 Open
+    #|P_BYP J1 J2 400.0 200.0 130.0 0.0 Open
+    #|[PUMPS]
+    #|PMP1 R1 J1 HEAD PC1 SPEED 1.0 PATTERN SPAT
+    #|[CURVES]
+    #|PC1 30.0 40.0
+    #|[PATTERNS]
+    #|SPAT 1.0 1.0 1.0
+    #|[RULES]
+    #|RULE R_SLOWDOWN
+    #|IF SYSTEM CLOCKTIME >= 12:30 AM
+    #|THEN PUMP PMP1 SETTING IS 0.75
+    #|PRIORITY 2
+    #|
+    #|RULE R_CLOSE_BYP_WHEN_SLOW
+    #|IF PUMP PMP1 SETTING < 0.80
+    #|THEN PIPE P_BYP STATUS IS CLOSED
+    #|PRIORITY 3
+    #|[TIMES]
+    #|Duration 2:00
+    #|Hydraulic Timestep 1:00
+    #|Start Clocktime 12:00 AM
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  let eps = net.solve_eps().unwrap()
+  assert_true(eps.summary.all_converged && eps.summary.all_certified)
+  assert_true(eps.summary.event_step_count >= 1) // 0:30 mid-hour [RULES] clocktime fired
+  // At t=0 P_BYP is Open; at t=1:00 (after 0:30 set SETTING=0.75), R_CLOSE_BYP_WHEN_SLOW closes P_BYP!
+  let mut byp_t0 = @epanet.Closed
+  let mut byp_t1 = @epanet.Open
+  for lr in eps.snapshots[0].links {
+    if lr.id == "P_BYP" {
+      byp_t0 = lr.status
+    }
+  }
+  for lr in eps.snapshots[1].links {
+    if lr.id == "P_BYP" {
+      byp_t1 = lr.status
+    }
+  }
+  assert_eq(byp_t0, @epanet.Open)
+  assert_eq(byp_t1, @epanet.Closed)
+
+  // Verify run_n1_contingency & run_fire_flow_analysis work cleanly with speed-patterned pump
+  let n1 = net.run_n1_contingency(5.0).unwrap()
+  assert_eq(n1.entries.length(), 2)
+  let ff = net.run_fire_flow_analysis(5.0, 5.0, target_nodes=["J2"]).unwrap()
+  assert_eq(ff.entries.length(), 1)
+  assert_true(ff.entries[0].available_fire_flow > 0.0)
+}
+
+///|
+test "large-scale 32x32 municipal grid (1025 nodes, 1985 links, active PRV) with cached MD Sparse LU" {
+  let net = @epanet.load_benchmark("grid_32x32").unwrap()
+  assert_eq(net.junctions.length(), 1024)
+  assert_eq(net.pipes.length(), 1984)
+  assert_eq(net.valves.length(), 1)
+  let snap = net.solve_steady_state().unwrap()
+  assert_true(snap.converged)
+  assert_true(snap.audit.certified)
+  assert_true(snap.audit.max_mass_imbalance < 1.0e-7)
+  assert_true(snap.audit.max_headloss_residual < 1.0e-6)
+  assert_true(snap.audit.min_pressure > 10.0) // physically positive pressures across all 1,024 junctions!
+  // Active PRV holds N_0_0 exactly at 60.0 m pressure (head = 70.0 m)
+  let mut n00_p = 0.0
+  for nd in snap.nodes {
+    if nd.id == "N_0_0" {
+      n00_p = nd.pressure
+      break
+    }
+  }
+  assert_near_v3(n00_p, 60.0, 1.0e-6)
+  assert_near_v3(snap.audit.total_demand, 256.0, 1.0e-6)
+}
