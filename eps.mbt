@@ -356,20 +356,12 @@ pub fn Network::solve_eps(self : Network) -> Result[EpsResult, EpanetError] {
         NodeAbove(nid, thresh) =>
           match tank_levels_ft.get(nid) {
             Some(lvl_ft) => ft_to_length(lvl_ft, units) > thresh
-            None =>
-              match last_pressure.get(nid) {
-                Some(pr) => solved_any && pr > thresh
-                None => false
-              }
+            None => false
           }
         NodeBelow(nid, thresh) =>
           match tank_levels_ft.get(nid) {
             Some(lvl_ft) => ft_to_length(lvl_ft, units) < thresh
-            None =>
-              match last_pressure.get(nid) {
-                Some(pr) => solved_any && pr < thresh
-                None => false
-              }
+            None => false
           }
       }
       if triggered {
@@ -478,6 +470,79 @@ pub fn Network::solve_eps(self : Network) -> Result[EpsResult, EpanetError] {
         Ok(s2) => snap = s2
         Err(_) => ()
       }
+    }
+
+    // 4b. Evaluate EPANET 2.2 in-step junction pressure-switch [CONTROLS] (`pswitch()`):
+    //     junction ABOVE/BELOW pressure controls act immediately at the current timestep
+    //     rather than waiting until the next hydraulic interval.
+    let mut pswitch_passes = 0
+    while pswitch_passes < 6 {
+      let cur_junc_p : Map[String, Double] = Map([])
+      for nd in snap.nodes {
+        if nd.kind == JunctionNode {
+          cur_junc_p[nd.id] = nd.pressure
+        }
+      }
+      let cur_lk_st : Map[String, LinkStatus] = Map([])
+      for lr in snap.links {
+        cur_lk_st[lr.id] = lr.status
+      }
+      let mut switched = false
+      for ctrl in self.controls {
+        let triggered = match ctrl.condition {
+          NodeAbove(nid, thresh) =>
+            match cur_junc_p.get(nid) {
+              Some(pr) => pr > thresh
+              None => false
+            }
+          NodeBelow(nid, thresh) =>
+            match cur_junc_p.get(nid) {
+              Some(pr) => pr < thresh
+              None => false
+            }
+          _ => false
+        }
+        if triggered {
+          match ctrl.action {
+            SetStatus(st) => {
+              let prev_st = match ctrl_status.get(ctrl.link_id) {
+                Some(s) => s
+                None =>
+                  match cur_lk_st.get(ctrl.link_id) {
+                    Some(s) => s
+                    None => Open
+                  }
+              }
+              if prev_st != st {
+                ctrl_status[ctrl.link_id] = st
+                ov_t.link_status_override[ctrl.link_id] = st
+                switched = true
+              }
+            }
+            SetSetting(val) => {
+              let prev_val = match ctrl_setting.get(ctrl.link_id) {
+                Some(v) => v
+                None => -1.0e30
+              }
+              if (prev_val - val).abs() > 1.0e-9 {
+                ctrl_setting[ctrl.link_id] = val
+                ctrl_status[ctrl.link_id] = Active
+                ov_t.link_setting_override[ctrl.link_id] = val
+                ov_t.link_status_override[ctrl.link_id] = Active
+                switched = true
+              }
+            }
+          }
+        }
+      }
+      if !switched {
+        break
+      }
+      match self.solve_with_overrides(ov_t) {
+        Ok(s2) => snap = s2
+        Err(_) => break
+      }
+      pswitch_passes += 1
     }
     solved_any = true
 

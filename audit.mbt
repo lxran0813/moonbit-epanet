@@ -186,13 +186,21 @@ pub fn compute_audit_certificate(
               let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
               (hl_actual_ft - ev.headloss_ft).abs()
             }
-          PBV => {
-            let pbv_ft = pressure_to_head_ft(raw_set, units, sp_grav)
-            let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
-            (hl_actual_ft - (pbv_ft + ev.headloss_ft)).abs()
-          }
+          PBV =>
+            if lr.status == Active {
+              let pbv_ft = pressure_to_head_ft(raw_set, units, sp_grav)
+              (hl_actual_ft - pbv_ft).abs()
+            } else {
+              let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
+              (hl_actual_ft - ev.headloss_ft).abs()
+            }
           TCV => {
-            let ev = eval_minor_loss_valve(q_cfs, d_ft, raw_set + vl.minor_loss)
+            let k_loss = if lr.status == Active {
+              raw_set
+            } else {
+              vl.minor_loss
+            }
+            let ev = eval_minor_loss_valve(q_cfs, d_ft, k_loss)
             (hl_actual_ft - ev.headloss_ft).abs()
           }
           GPV =>

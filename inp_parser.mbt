@@ -308,8 +308,21 @@ fn parse_rule_comp(
   }
   let k = ascii_upper(toks[pos])
   if k == "IS" {
-    if pos + 1 < toks.length() && ascii_upper(toks[pos + 1]) == "NOT" {
-      (Ne, pos + 2)
+    if pos + 1 < toks.length() {
+      let k2 = ascii_upper(toks[pos + 1])
+      if k2 == "NOT" {
+        (Ne, pos + 2)
+      } else if k2 == "ABOVE" || k2 == ">" {
+        (Gt, pos + 2)
+      } else if k2 == "BELOW" || k2 == "<" {
+        (Lt, pos + 2)
+      } else if k2 == ">=" {
+        (Ge, pos + 2)
+      } else if k2 == "<=" {
+        (Le, pos + 2)
+      } else {
+        (Eq, pos + 1)
+      }
     } else {
       (Eq, pos + 1)
     }
@@ -543,6 +556,13 @@ fn parse_inp_inner(
       continue
     }
     if clean.has_prefix("[") && clean.has_suffix("]") {
+      if section == "RULES" {
+        if cur_rule is Some(prev) {
+          rules.push(prev)
+          cur_rule = None
+          rule_phase = 0
+        }
+      }
       let inner = trim_ascii(
         clean.exact_view(start=1, end=clean.length() - 1).to_owned(),
       )

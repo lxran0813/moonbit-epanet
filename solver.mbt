@@ -339,8 +339,10 @@ pub fn Network::solve_with_overrides(
       _ => None
     }
     let init_st = match vl.valve_type {
-      TCV | PBV | FCV | GPV => if st == Closed { Closed } else { Open }
-      PRV | PSV => st
+      // PRV/PSV/FCV start Open on iteration 1 (like EPANET 2.2) so dead-end subtrees never
+      // decouple before initial heads are solved; PBV/TCV honor Active vs forced-Open vs Closed.
+      PRV | PSV | FCV | GPV => if st == Closed { Closed } else { Open }
+      PBV | TCV => st
     }
     links.push({
       id: vl.id,
@@ -364,7 +366,13 @@ pub fn Network::solve_with_overrides(
     fixed_closed.push(st == Closed)
     fixed_open.push(
       st == Open &&
-      (vl.valve_type == PRV || vl.valve_type == PSV || vl.valve_type == FCV),
+      (
+        vl.valve_type == PRV ||
+        vl.valve_type == PSV ||
+        vl.valve_type == FCV ||
+        vl.valve_type == PBV ||
+        vl.valve_type == TCV
+      ),
     )
   }
   let n_links = links.length()
@@ -572,21 +580,26 @@ pub fn Network::solve_with_overrides(
                 link_hl[k] = ev.headloss_ft
                 link_dh[k] = ev.derivative_ft_per_cfs
               }
-            Some(PBV) => {
-              let ev = eval_minor_loss_valve(
-                flows[k],
-                lk.diam_ft,
-                lk.minor_loss,
-              )
-              link_hl[k] = lk.valve_setting_internal + ev.headloss_ft
-              link_dh[k] = ev.derivative_ft_per_cfs
-            }
+            Some(PBV) =>
+              if statuses[k] == Active {
+                aug_slot[k] = aug_links.length()
+                aug_links.push(k)
+              } else {
+                let ev = eval_minor_loss_valve(
+                  flows[k],
+                  lk.diam_ft,
+                  lk.minor_loss,
+                )
+                link_hl[k] = ev.headloss_ft
+                link_dh[k] = ev.derivative_ft_per_cfs
+              }
             Some(TCV) => {
-              let ev = eval_minor_loss_valve(
-                flows[k],
-                lk.diam_ft,
-                lk.valve_setting_internal + lk.minor_loss,
-              )
+              let k_loss = if statuses[k] == Active {
+                lk.valve_setting_internal
+              } else {
+                lk.minor_loss
+              }
+              let ev = eval_minor_loss_valve(flows[k], lk.diam_ft, k_loss)
               link_hl[k] = ev.headloss_ft
               link_dh[k] = ev.derivative_ft_per_cfs
             }
@@ -680,18 +693,41 @@ pub fn Network::solve_with_overrides(
         if v < nj {
           mat.add(v, r_idx, -1.0)
         }
-        // Pressure target equation on controlled node
-        let ctrl_node = match lk.valve_type {
-          Some(PRV) => v
-          _ => u // PSV
-        }
-        if ctrl_node < nj {
-          mat.set(r_idx, ctrl_node, 1.0)
-          rhs[r_idx] = lk.valve_setting_internal
-        } else {
-          // Controlled node is fixed-head: valve flow must be zero or unconstrained -> unit diagonal
-          mat.set(r_idx, r_idx, 1.0)
-          rhs[r_idx] = 0.0
+        match lk.valve_type {
+          Some(PBV) =>
+            // Exact EPANET 2.2 PBV pressure-break constraint: H_u - H_v = setting
+            if u < nj || v < nj {
+              let mut rhs_pbv = lk.valve_setting_internal
+              if u < nj {
+                mat.set(r_idx, u, 1.0)
+              } else {
+                rhs_pbv -= nodes[u].fixed_head_ft
+              }
+              if v < nj {
+                mat.set(r_idx, v, -1.0)
+              } else {
+                rhs_pbv += nodes[v].fixed_head_ft
+              }
+              rhs[r_idx] = rhs_pbv
+            } else {
+              mat.set(r_idx, r_idx, 1.0)
+              rhs[r_idx] = 0.0
+            }
+          _ => {
+            // Pressure target equation on controlled node (PRV controls v, PSV controls u)
+            let ctrl_node = match lk.valve_type {
+              Some(PRV) => v
+              _ => u // PSV
+            }
+            if ctrl_node < nj {
+              mat.set(r_idx, ctrl_node, 1.0)
+              rhs[r_idx] = lk.valve_setting_internal
+            } else {
+              // Controlled node is fixed-head: valve flow must be zero or unconstrained -> unit diagonal
+              mat.set(r_idx, r_idx, 1.0)
+              rhs[r_idx] = 0.0
+            }
+          }
         }
         continue
       }
@@ -938,8 +974,41 @@ pub fn Network::solve_with_overrides(
                   new_flows[k] = 0.0
                   status_changed = true
                 } else if hu < hset - 1.0e-5 {
-                  statuses[k] = Active
-                  status_changed = true
+                  // Only activate PSV if downstream side retains a head/PDA/emitter reference
+                  // without crossing this PSV (otherwise DDA downstream demand uniquely fixes flow
+                  // and the valve must remain OPEN, matching EPANET 2.2).
+                  let mut can_act = is_pda
+                  if !can_act {
+                    let seen = Array::make(n_tot, false)
+                    let q_bfs : Array[Int32] = [lk.v]
+                    seen[lk.v] = true
+                    let mut qh = 0
+                    while qh < q_bfs.length() {
+                      let cur = q_bfs[qh]
+                      qh += 1
+                      if cur >= nj || nodes[cur].emitter_internal > 0.0 {
+                        can_act = true
+                        break
+                      }
+                      for m in 0..<n_links {
+                        if m == k || statuses[m] == Closed {
+                          continue
+                        }
+                        let lm = links[m]
+                        if lm.u == cur && !seen[lm.v] {
+                          seen[lm.v] = true
+                          q_bfs.push(lm.v)
+                        } else if lm.v == cur && !seen[lm.u] {
+                          seen[lm.u] = true
+                          q_bfs.push(lm.u)
+                        }
+                      }
+                    }
+                  }
+                  if can_act {
+                    statuses[k] = Active
+                    status_changed = true
+                  }
                 }
               } else if statuses[k] == Closed {
                 if hu > hset + 1.0e-5 && hu > hv + 1.0e-5 {
@@ -1075,14 +1144,19 @@ pub fn Network::solve_with_overrides(
           ValveLink =>
             match lk.valve_type {
               Some(PBV) =>
-                lk.valve_setting_internal +
-                eval_minor_loss_valve(flows[k], lk.diam_ft, lk.minor_loss).headloss_ft
-              Some(TCV) =>
-                eval_minor_loss_valve(
-                  flows[k],
-                  lk.diam_ft,
-                  lk.valve_setting_internal + lk.minor_loss,
-                ).headloss_ft
+                if statuses[k] == Active {
+                  lk.valve_setting_internal
+                } else {
+                  eval_minor_loss_valve(flows[k], lk.diam_ft, lk.minor_loss).headloss_ft
+                }
+              Some(TCV) => {
+                let k_loss = if statuses[k] == Active {
+                  lk.valve_setting_internal
+                } else {
+                  lk.minor_loss
+                }
+                eval_minor_loss_valve(flows[k], lk.diam_ft, k_loss).headloss_ft
+              }
               Some(GPV) =>
                 match lk.gpv_curve {
                   Some(pts) => eval_gpv_headloss(flows[k], pts).headloss_ft

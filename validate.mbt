@@ -205,14 +205,9 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
     curve_map[c.id] = c
   }
 
-  // Validate pattern references on nodes and options
-  if self.options.default_pattern is Some(dp) {
-    if !pattern_ids.contains(dp) {
-      return Err(
-        ValidationError("UNKNOWN_PATTERN", "unknown default pattern: " + dp),
-      )
-    }
-  }
+  // Note: Per EPANET 2.2 spec (and official EPA GUI exports with `Pattern 1`),
+  // an undefined `[OPTIONS] Pattern` defaults cleanly to multiplier 1.0,
+  // whereas explicit node/link/source/energy pattern references are strictly validated below.
   if self.options.energy_price_pattern is Some(ep) {
     if !pattern_ids.contains(ep) {
       return Err(

@@ -296,8 +296,9 @@ pub fn eval_pump_headloss(
   let q_pos = if q_cfs < 1.0e-6 { 1.0e-6 } else { q_cfs }
   match curve {
     ConstPower(pw_ftlbfs) => {
-      // H_gain = P / (gamma * sg * Q), scaled by speed^3? Standard EPANET constant-power ignores speed or scales P
-      let coeff = pw_ftlbfs / (WATER_GAMMA_LB_FT3 * sp_grav)
+      // EPANET 2.2 constant-power pump: H_gain = (P * speed^3) / (gamma_water * Q)
+      let _ = sp_grav
+      let coeff = pw_ftlbfs * spd * spd * spd / WATER_GAMMA_LB_FT3
       let h_gain = coeff / q_pos
       let dh_dq = coeff / (q_pos * q_pos)
       // Smooth clamping near zero flow to keep Jacobian finite
@@ -544,7 +545,13 @@ pub fn tank_level_to_vol_ft3(
     None => {
       let d_ft = length_to_ft(tank.diameter, units)
       let area = 0.25 * @math.PI * d_ft * d_ft
-      area * level_ft.max(0.0)
+      if tank.min_volume > 0.0 {
+        let min_lvl_ft = length_to_ft(tank.min_level, units)
+        let v_min_ft3 = volume_to_ft3(tank.min_volume, units)
+        (v_min_ft3 + area * (level_ft - min_lvl_ft)).max(0.0)
+      } else {
+        area * level_ft.max(0.0)
+      }
     }
     Some(cid) => {
       for c in curves {
@@ -593,7 +600,13 @@ pub fn tank_vol_ft3_to_level_ft(
     None => {
       let d_ft = length_to_ft(tank.diameter, units)
       let area = 0.25 * @math.PI * d_ft * d_ft
-      vol_ft3.max(0.0) / area
+      if tank.min_volume > 0.0 {
+        let min_lvl_ft = length_to_ft(tank.min_level, units)
+        let v_min_ft3 = volume_to_ft3(tank.min_volume, units)
+        (min_lvl_ft + (vol_ft3 - v_min_ft3) / area).max(0.0)
+      } else {
+        vol_ft3.max(0.0) / area
+      }
     }
     Some(cid) => {
       for c in curves {
