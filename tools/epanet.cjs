@@ -194,6 +194,17 @@ function main() {
     argv.slice(1)
   );
 
+  // Support both `--stdin -` and `--stdin` with omitted `-` (as documented in README.md)
+  if (allowStdin && cmd !== "diff") {
+    if (positional.length === 0) {
+      positional.unshift("-");
+    } else if (cmd === "fireflow" && positional.length === 2 && positional[0] !== "-") {
+      positional.unshift("-");
+    } else if (cmd === "n1" && positional.length === 1 && positional[0] !== "-") {
+      positional.unshift("-");
+    }
+  }
+
   if (positional.length < 1) {
     console.error(`Missing .inp file path for command '${cmd}'. Use --help.`);
     process.exit(2);
@@ -322,9 +333,15 @@ function main() {
     }
   } else if (cmd === "rpt") {
     const out = core.format_report_text_from_inp(inpText);
-    if (out.startsWith('{"ok":false')) {
-      process.stderr.write(out + "\n");
-      process.exit(2);
+    if (out.startsWith("{")) {
+      let errObj = null;
+      try {
+        errObj = JSON.parse(out);
+      } catch (_) {}
+      if (errObj && errObj.ok === false) {
+        process.stderr.write(out + "\n");
+        process.exit(2);
+      }
     }
     const dest = outPath || (positional.length >= 2 ? positional[1] : null);
     if (dest) {

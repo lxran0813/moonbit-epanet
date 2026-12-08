@@ -545,16 +545,31 @@ pub fn Network::solve_water_quality(
             match opts.headloss {
               HazenWilliams => opts.roughness_correlation / p.roughness
               ChezyManning => opts.roughness_correlation * p.roughness
-              DarcyWeisbach =>
+              DarcyWeisbach => {
+                let e_ft = dw_roughness_to_ft(p.roughness, units).max(1.0e-12)
                 opts.roughness_correlation /
-                @math.ln(p.diameter / p.roughness.max(1.0e-9)).abs().max(1.0)
+                @math.ln(d_ft / e_ft).abs().max(1.0e-6)
+              }
             }
           } else {
             0.0
           }
       }
       pipe_kb[k] = kb
-      pipe_kw_ft_day[k] = length_to_ft(kw_user, units)
+      // Per EPANET 2.2:
+      //   1st-order wall: kw_user in ft/day (US) or m/day (SI) -> length_to_ft(kw_user, units)
+      //   0th-order wall: kw_user in mass/ft^2/day (US) or mass/m^2/day (SI);
+      //                   volumetric rate is (4/D_ft) * kw_per_ft2_day / LITERS_PER_FT3.
+      pipe_kw_ft_day[k] = if opts.wall_reaction_order == 0.0 {
+        let kw_per_ft2_day = if units.is_si() {
+          kw_user / (FT_PER_METER * FT_PER_METER)
+        } else {
+          kw_user
+        }
+        kw_per_ft2_day / LITERS_PER_FT3
+      } else {
+        length_to_ft(kw_user, units)
+      }
       let init_seg_q = 0.5 * (node_q[u] + node_q[v])
       segments.push([{ vol_ft3: vol, quality: init_seg_q, }])
       seg_flow_dir[k] = if lr.flow < 0.0 { -1 } else { 1 }
@@ -564,6 +579,14 @@ pub fn Network::solve_water_quality(
   }
 
   // Note: at t=0, EPANET 2.2 reports initial [QUALITY] before [SOURCES] inject during t >= 0 transport.
+  // Per EPANET 2.2, [SOURCES] without an explicit pattern ALWAYS use multiplier 1.0
+  // (never inheriting [OPTIONS] default demand pattern).
+  let source_pat_mult = fn(pat_id : String?, t_s : Int32) -> Double {
+    match pat_id {
+      Some(pid) => self.pattern_multiplier_at(Some(pid), t_s)
+      None => 1.0
+    }
+  }
 
   let snapshots_out : Array[QualitySnapshot] = []
   let mut min_val = 1.0e30
@@ -683,13 +706,20 @@ pub fn Network::solve_water_quality(
             if node_kind[i] == ReservoirNode {
               match source_by_node.get(i) {
                 Some(src) => {
-                  let mult = self.pattern_multiplier_at(src.pattern_id, t)
+                  let mult = source_pat_mult(src.pattern_id, t)
                   let sval = src.strength * mult
                   match src.source_type {
                     Concen => node_q[i] = sval
                     FlowPaced => node_q[i] = res_base_q[i] + sval
                     Setpoint => node_q[i] = res_base_q[i].max(sval)
-                    Mass => ()
+                    Mass => {
+                      let q_out_cfs = (-node_dem_cfs[i]).max(0.0)
+                      if q_out_cfs > 1.0e-9 {
+                        node_q[i] = (sval / (q_out_cfs * LITERS_PER_FT3 * 60.0)).max(
+                          0.0,
+                        )
+                      }
+                    }
                   }
                 }
                 None => ()
@@ -975,7 +1005,7 @@ pub fn Network::solve_water_quality(
               let ext_q = match (mode, source_by_node.get(i)) {
                 (Chemical(_), Some(src)) =>
                   if src.source_type == Concen {
-                    src.strength * self.pattern_multiplier_at(src.pattern_id, t)
+                    src.strength * source_pat_mult(src.pattern_id, t)
                   } else {
                     0.0
                   }
@@ -1006,8 +1036,7 @@ pub fn Network::solve_water_quality(
             // Apply booster sources (MASS, FLOWPACED, SETPOINT, or zero-inflow CONCEN)
             match (mode, source_by_node.get(i)) {
               (Chemical(_), Some(src)) => {
-                let sval = src.strength *
-                  self.pattern_multiplier_at(src.pattern_id, t)
+                let sval = src.strength * source_pat_mult(src.pattern_id, t)
                 match src.source_type {
                   Concen =>
                     if tot_in_v <= 1.0e-12 && ext_in_vol <= 1.0e-12 {
@@ -1147,8 +1176,7 @@ pub fn Network::solve_water_quality(
             // Apply optional [SOURCES] booster on TankNode in Chemical mode
             match (mode, source_by_node.get(i)) {
               (Chemical(_), Some(src)) => {
-                let sval = src.strength *
-                  self.pattern_multiplier_at(src.pattern_id, t)
+                let sval = src.strength * source_pat_mult(src.pattern_id, t)
                 let boosted = match src.source_type {
                   Concen => sval
                   FlowPaced => (node_q[i] + sval).max(0.0)
