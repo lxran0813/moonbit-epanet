@@ -390,14 +390,14 @@ test "PSV Active and Open, FCV Active and Open, PBV drop, and TCV loss all satis
   assert_eq(find_lk_up(s_fcv_o, "V1").status, @epanet.Open)
   assert_true(find_lk_up(s_fcv_o, "V1").flow < 5000.0)
 
-  // PBV: fixed 15 m head break across V1 (plus tiny open minor loss)
+  // PBV: exact fixed 15 m head break across V1 (matching EPANET 2.2)
   let inp_pbv = inp_psv.replace(old="PSV 50", new="PBV 15")
   let s_pbv = @epanet.Network::from_inp(inp_pbv)
     .unwrap()
     .solve_steady_state()
     .unwrap()
   assert_true(s_pbv.converged && s_pbv.audit.certified)
-  assert_true(find_lk_up(s_pbv, "V1").headloss >= 15.0)
+  assert_tol_up(find_lk_up(s_pbv, "V1").headloss, 15.0, 1.0e-6)
 
   // TCV: higher minor loss K=200 reduces flow vs K=5
   let s_tcv_lo = @epanet.Network::from_inp(

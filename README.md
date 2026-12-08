@@ -4,9 +4,9 @@
 
 - **Repository**: [lxran0813/moonbit-epanet](https://github.com/lxran0813/moonbit-epanet)
 - **Mooncakes Package**: [lxran0813/epanet](https://mooncakes.io/docs/lxran0813/epanet) (`moon add lxran0813/epanet`)
-- **Version & Toolchain**: `v0.6.0` · `moonc >= 1.0.0-rc1` (enforced by [`tools/check-moonc-version.py`](tools/check-moonc-version.py); verified on `moonc v1.0.0-rc1+3c0520448`, `moon 0.1.20261126`)
+- **Version & Toolchain**: `v0.7.0` · `moonc >= 1.0.0-rc1` (enforced by [`tools/check-moonc-version.py`](tools/check-moonc-version.py); verified on `moonc v1.0.0-rc1+3c0520448`, `moon 0.1.20261126`)
 - **Backends**: JavaScript (`js`), WebAssembly GC (`wasm-gc`), and Native (`native`) — zero C FFI, zero third-party runtime dependencies (`moonbitlang/core` only)
-- **Verification**: 124 tests (incl. [`README.mbt.md`](README.mbt.md) executable doc-tests) · Head-to-head verified against the **official US EPA / OWA EPANET 2.2 C engine** (`ENepanet(version=2.2)`) & independent Python+NumPy solver · Full evidence in [`VALIDATION.md`](VALIDATION.md)
+- **Verification**: 135 tests (incl. [`README.mbt.md`](README.mbt.md) executable doc-tests) · **20 head-to-head scenarios verified against the official US EPA / OWA EPANET 2.2 C engine** (`ENepanet(version=2.2)`) & independent Python+NumPy solver · Full evidence in [`VALIDATION.md`](VALIDATION.md)
 - **License**: Apache-2.0 (verbatim OSI text in [`LICENSE`](LICENSE); attribution & benchmark provenance in [`NOTICE`](NOTICE))
 
 ---
@@ -54,7 +54,7 @@ git clone https://github.com/lxran0813/moonbit-epanet.git
 cd moonbit-epanet
 ```
 
-### 1. Run all 124 tests (including `README.mbt.md` doc-tests) across JS, Wasm-GC, and Native
+### 1. Run all 135 tests (including `README.mbt.md` doc-tests) across JS, Wasm-GC, and Native
 
 ```bash
 moon check --target all --deny-warn
@@ -100,7 +100,7 @@ node tools/epanet.cjs report examples/tank_mixing.inp --out tank_mixing_report.h
 node tools/epanet.cjs rpt examples/multi_zone.inp --out multi_zone.rpt --exclusive
 ```
 
-Every JSON response carries `"schema": "moonbit.epanet.v1"`, supports `--stdin` / `-` streaming with strict UTF-8 / BOM handling, and supports `--out <file>` with `--exclusive` atomic sibling-temp hardlink publish (verified by 23 subprocess contract checks in [`tools/ci-consumers.py`](tools/ci-consumers.py)).
+Every JSON response carries `"schema": "moonbit.epanet.v1"`, supports `--stdin` (both standalone and with `-`) streaming with strict UTF-8 / BOM handling, and supports `--out <file>` with `--exclusive` atomic sibling-temp hardlink publish (verified by 26 subprocess contract checks in [`tools/ci-consumers.py`](tools/ci-consumers.py)).
 
 ### 4. Use as a MoonBit Library (See Also [`README.mbt.md`](README.mbt.md) & [`examples/public_consumer`](examples/public_consumer))
 
@@ -119,9 +119,9 @@ let html = @epanet.render_eps_report_html(net, eps, quality=Some(qual))
 
 Full reproducible validation tables, release timings, package mutant gate logs, and public-package consumer outputs are documented in [`VALIDATION.md`](VALIDATION.md).
 
-### 1. Head-to-Head vs Official US EPA / OWA EPANET 2.2 C Engine
+### 1. Head-to-Head vs Official US EPA / OWA EPANET 2.2 C Engine (20 Scenarios)
 
-[`verification/verify_epanet22.py`](verification/verify_epanet22.py) compares `moonbit-epanet` directly against the compiled official EPANET 2.2 C library (`ENepanet(version=2.2)` via external offline `wntr==1.5.0`) across all 7 `.inp` example benchmarks:
+[`verification/verify_epanet22.py`](verification/verify_epanet22.py) compares `moonbit-epanet` directly against the compiled official EPANET 2.2 C library (`ENepanet(version=2.2)` via external offline `wntr==1.5.0`) across all **7 `.inp` example benchmarks** plus **13 targeted EPANET 2.2 conformance scenarios** (`C-M`, dead-end `PSV`, active/reverse/open `PBV`, active/open `TCV`, constant-power `SPEED^3`+`SG` pump, in-step junction pressure switch `pswitch`, `TRACE`, all 4 `[SOURCES]` isolated from default `[OPTIONS] Pattern`, `ORDER WALL 0`, Darcy-Weisbach `ROUGHNESS CORRELATION`, Reservoir `MASS` source, and cylindrical tank `MinVol > 0`):
 
 ```bash
 python3 verification/verify_epanet22.py
@@ -156,12 +156,12 @@ Measured results on `moonc v1.0.0-rc1+3c0520448`:
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `two_loop` (Alperovits & Shamir 1977) | 7 / 8 | H-W DDA / CMH | 5 | `9.10e-13 m` | `7.50e-12 CMH` | `2.27e-13 m` | Yes |
 | `three_reservoir` (Textbook) | 4 / 3 | D-W DDA / LPS | 8 | `2.84e-14 m` | `5.68e-14 LPS` | `0.00e+00 m` | Yes |
-| `prv_darcy` (PRV + CV) | 6 / 6 | D-W DDA / LPS | 4 | `2.13e-14 m` | `1.85e-13 LPS` | `1.42e-14 m` | Yes |
+| `prv_darcy` (PRV + CV) | 6 / 6 | D-W DDA / LPS | 4 | `1.42e-14 m` | `8.53e-14 LPS` | `1.42e-14 m` | Yes |
 | `net1` (US EPA EPANET 2.2, t=0) | 11 / 13 | H-W DDA / GPM | 5 | `2.27e-13 ft` | `2.26e-10 GPM` | `5.68e-13 ft` | Yes |
 | `hanoi` (Fujiwara & Khang 1990) | 32 / 34 | H-W DDA / CMH | 6 | `5.19e-13 m` | `6.37e-11 CMH` | `7.53e-13 m` | Yes |
 | `pda_gpv` (Wagner PDA + GPV) | 5 / 4 | H-W PDA / LPS | 6 | `1.28e-13 m` | `3.29e-13 LPS` | `7.11e-15 m` | Yes |
-| `grid_10x10` (Sparse MD LU + PRV) | 101 / 181 | H-W DDA / LPS | 5 | `1.68e-12 m` | `5.52e-11 LPS` | `5.65e-12 m` | Yes |
-| `grid_32x32` (Cached Sparse MD LU + PRV) | 1025 / 1985 | H-W DDA / LPS | 7 | `8.93e-10` mass err | certified | `4.97e-11 m` | Yes |
+| `grid_10x10` (Flat SPA MD LU + PRV) | 101 / 181 | H-W DDA / LPS | 5 | `1.95e-12 m` | `5.70e-11 LPS` | `1.37e-12 m` | Yes |
+| `grid_32x32` (Flat SPA MD LU + PRV) | 1025 / 1985 | H-W DDA / LPS | 7 | `8.91e-10` mass err | certified | `1.70e-11 m` | Yes |
 
 Extended-Period & Water-Quality highlights:
 - **`tank_mixing` (8h fill-then-drain, all 4 `[MIXING]` models + `[SOURCES]` `CONCEN` + pump efficiency curve `EFF1`)**: At drain hour `t=5h`, tap concentrations follow exact physical ordering **`LIFO = 2.000 > 2COMP(0.25) = 1.420 > MIXED = 0.976 (ref=0.976) > FIFO = 0.000 mg/L`** with **`2.33e-15`** cross-backend drift across JS, Wasm-GC, and Native (and `max|dC| = 0.0093 mg/L` vs official EPANET 2.2 C).
@@ -170,15 +170,15 @@ Extended-Period & Water-Quality highlights:
 
 ### 3. Release End-to-End Performance (`tools/bench_perf.py`)
 
-Median of 5 full release CLI process runs (parse + solve + audit + JSON output):
+Median of 5 full release CLI process runs (parse + solve + audit + JSON output, with flat SPA Sparse LU):
 
 | Workload | Network Scale | JS Release (ms) | Wasm-GC Release (ms) | Native Release (ms) |
 | --- | --- | :---: | :---: | :---: |
-| `two_loop` | 7N / 8L steady H-W | `73.25` | `53.54` | `12.51` |
-| `hanoi` | 32N / 34L steady H-W | `79.65` | `57.41` | `13.29` |
-| `net1` | 11N / 24h EPS + 5m Cl | `132.63` | `124.62` | `23.42` |
-| `grid_10x10` | 101N / 181L Sparse MD LU + PRV | `108.08` | `76.92` | `18.01` |
-| `grid_32x32` | 1,025N / 1,985L Cached MD LU + PRV | `344.18` | `292.71` | `466.69` |
+| `two_loop` | 7N / 8L steady H-W | `69.61` | `50.87` | `10.79` |
+| `hanoi` | 32N / 34L steady H-W | `79.10` | `51.80` | `10.74` |
+| `net1` | 11N / 24h EPS + 5m Cl | `132.61` | `119.60` | `21.87` |
+| `grid_10x10` | 101N / 181L Flat SPA MD LU + PRV | `112.28` | `72.75` | `14.71` |
+| `grid_32x32` | 1,025N / 1,985L Flat SPA MD LU + PRV | `290.11` | `237.36` | **`87.40`** |
 
 ---
 
@@ -201,11 +201,11 @@ Median of 5 full release CLI process runs (parse + solve + audit + JSON output):
 | `benchmarks.mbt` | 11 built-in literature/public/engineering benchmarks (`two_loop`, `net1`, `hanoi`, `prv_darcy`, `three_reservoir`, `pda_gpv`, `rules_tariff`, `tank_mixing`, `grid_10x10`, `grid_32x32` 1,025-node, `multi_zone`) |
 | `cmd/*` | 5 multi-target runnable MoonBit CLI programs (`main`, `solve_benchmark`, `audit_suite`, `render_svg`, `render_report`) |
 | `js/` & `tools/epanet.cjs` | CommonJS foreign-library bindings (`schema: "moonbit.epanet.v1"`) and hardened Node.js CLI (`validate`, `solve`, `eps`, `diff`, `fireflow`, `n1`, `svg`, `report`, `rpt`, `--stdin`, `--out`, `--exclusive`) |
-| `examples/public_consumer/` | Standalone external MoonBit module importing `"lxran0813/epanet@0.6.0"`, verified across JS/Wasm-GC/Native inside an isolated `moon work` workspace |
-| `*_test.mbt`, `*_wbtest.mbt`, `README.mbt.md` | 124 comprehensive black-box, white-box, 10-unit physical invariance, boundary/diagnostic, full EPANET 2.2 domain, and executable documentation tests |
-| `verification/verify_epanet22.py` | Head-to-head cross-verification against the **official US EPA / OWA EPANET 2.2 C engine** (`ENepanet(version=2.2)` via external `wntr==1.5.0`) across all 7 `.inp` examples |
+| `examples/public_consumer/` | Standalone external MoonBit module importing `"lxran0813/epanet@0.7.0"`, verified across JS/Wasm-GC/Native inside an isolated `moon work` workspace |
+| `*_test.mbt`, `*_wbtest.mbt`, `README.mbt.md` | 135 comprehensive black-box, white-box, 10-unit physical invariance, boundary/diagnostic, full EPANET 2.2 domain, and executable documentation tests |
+| `verification/verify_epanet22.py` | 20 head-to-head cross-verifications against the **official US EPA / OWA EPANET 2.2 C engine** (`ENepanet(version=2.2)` via external `wntr==1.5.0`) |
 | `verification/verify_oracle.py` | Independent Python + NumPy Newton-Raphson oracle (7 steady benchmarks incl. 101-node sparse LU grid), 1,025-node `grid_32x32` & 4-model `tank_mixing` 3-backend parity checker, `LICENSE` SHA-256 check, and CLI test harness |
-| `tools/{check-moonc-version,verify-package,ci-package,ci-consumers,ci-public-consumer,bench_perf}.py` | Compiler floor gate, Mooncakes ZIP + 9-mutant rejection gate, 23-check CLI contract harness, 3-backend public-package consumer harness, and release perf benchmark |
+| `tools/{check-moonc-version,verify-package,ci-package,ci-consumers,ci-public-consumer,bench_perf}.py` | Compiler floor gate, Mooncakes ZIP + 9-mutant rejection gate, 26-check CLI contract harness, 3-backend public-package consumer harness, and release perf benchmark |
 | `VALIDATION.md` & `.github/workflows/ci.yml` | Complete validation report and GitHub Actions CI enforcing all gates + official EPANET 2.2 C oracle + clean-tree check |
 
 ---

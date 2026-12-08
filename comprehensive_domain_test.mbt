@@ -264,8 +264,9 @@ test "TIMES Pattern Start shifts demand multiplier index accurately" {
 }
 
 ///|
-test "CONTROLS live PRV setting override and junction-pressure trigger" {
-  // At t=1:00 change PRV setting from 40 m to 25 m; when J2 pressure drops below 30 m, open booster pipe P_AUX!
+test "CONTROLS live PRV setting override and immediate EPANET 2.2 junction-pressure switch" {
+  // At t=1:00 change PRV setting from 40 m to 25 m (above 20 m switch -> P_AUX stays closed);
+  // at t=2:00 change PRV setting to 15 m (< 20 m -> EPANET 2.2 in-step pswitch opens P_AUX immediately at t=2:00!)
   let inp =
     #|[JUNCTIONS]
     #|J1 0.0 0.0
@@ -279,7 +280,8 @@ test "CONTROLS live PRV setting override and junction-pressure trigger" {
     #|V1 J1 J2 200.0 PRV 40.0 0.0
     #|[CONTROLS]
     #|LINK V1 25.0 AT TIME 1:00
-    #|LINK P_AUX OPEN IF NODE J2 BELOW 30.0
+    #|LINK V1 15.0 AT TIME 2:00
+    #|LINK P_AUX OPEN IF NODE J2 BELOW 20.0
     #|[TIMES]
     #|Duration 3:00
     #|Hydraulic Timestep 1:00
@@ -292,10 +294,12 @@ test "CONTROLS live PRV setting override and junction-pressure trigger" {
   // t=0: PRV holds J2 at 40 m, P_AUX closed
   assert_tol_cd(find_nd_cd(eps.snapshots[0], "J2").pressure, 40.0, 1.0e-5)
   assert_eq(find_lk_cd(eps.snapshots[0], "P_AUX").status, @epanet.Closed)
-  // t=1h: PRV setting dropped to 25 m -> J2 drops to 25 m
+  // t=1h: PRV setting dropped to 25 m -> J2 drops to 25 m, P_AUX still closed
   assert_tol_cd(find_nd_cd(eps.snapshots[1], "J2").pressure, 25.0, 1.0e-5)
-  // t=2h: junction-pressure control saw J2 < 30 m -> opens P_AUX!
+  assert_eq(find_lk_cd(eps.snapshots[1], "P_AUX").status, @epanet.Closed)
+  // t=2h: PRV setting dropped to 15 m (< 20 m) -> immediate in-step pswitch opens P_AUX at t=2h!
   assert_eq(find_lk_cd(eps.snapshots[2], "P_AUX").status, @epanet.Open)
+  assert_true(find_nd_cd(eps.snapshots[2], "J2").pressure > 70.0)
 }
 
 ///|
@@ -929,4 +933,400 @@ test "compute_eps_statistics defaults StatNone to StatAverage and rejects empty 
     @epanet.compute_eps_statistics(empty_eps, @epanet.StatAverage)
     is Err(ValidationError(_, _)),
   )
+}
+
+///|
+test "dead-end PSV stays OPEN without SingularMatrix both above and below pressure setting" {
+  for psv_set in ["45.0", "59.5"] {
+    let inp = "[JUNCTIONS]\nJ1 0 10\nJ2 0 40\nJ3 0 20\n" +
+      "[RESERVOIRS]\nR1 60\n" +
+      "[PIPES]\nP1 R1 J1 300 200 120 0 Open\nP2 J2 J3 200 200 120 0 Open\n" +
+      "[VALVES]\nV_PSV J1 J2 200 PSV " +
+      psv_set +
+      " 0\n" +
+      "[OPTIONS]\nUnits LPS\nHeadloss H-W\n[END]\n"
+    let snap = @epanet.Network::from_inp(inp)
+      .unwrap()
+      .solve_steady_state()
+      .unwrap()
+    assert_true(snap.converged && snap.audit.certified)
+    assert_eq(find_lk_cd(snap, "V_PSV").status, @epanet.Open)
+    assert_tol_cd(find_lk_cd(snap, "V_PSV").flow, 60.0, 1.0e-6)
+  }
+}
+
+///|
+test "PBV enforces exact head break in forward and reverse flow and honors STATUS OPEN" {
+  let active_inp =
+    #|[JUNCTIONS]
+    #|J1 10 0
+    #|J2 10 30
+    #|[RESERVOIRS]
+    #|R1 80
+    #|[PIPES]
+    #|P1 R1 J1 200 250 130 0 Open
+    #|[VALVES]
+    #|V_PBV J1 J2 200 PBV 15 2.0
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|[END]
+  let s_act = @epanet.Network::from_inp(active_inp)
+    .unwrap()
+    .solve_steady_state()
+    .unwrap()
+  assert_true(s_act.converged && s_act.audit.certified)
+  assert_eq(find_lk_cd(s_act, "V_PBV").status, @epanet.Active)
+  // Exact 15.0 m drop without minor_loss added
+  assert_tol_cd(find_lk_cd(s_act, "V_PBV").headloss, 15.0, 1.0e-8)
+
+  // Forced OPEN ignores 15 m break and uses minor_loss=2.0 only
+  let open_inp = active_inp.replace(
+    old="[OPTIONS]",
+    new="[STATUS]\nV_PBV OPEN\n[OPTIONS]",
+  )
+  let s_open = @epanet.Network::from_inp(open_inp)
+    .unwrap()
+    .solve_steady_state()
+    .unwrap()
+  assert_true(s_open.converged && s_open.audit.certified)
+  assert_eq(find_lk_cd(s_open, "V_PBV").status, @epanet.Open)
+  assert_true(find_lk_cd(s_open, "V_PBV").headloss < 0.2)
+
+  // Reverse flow still maintains exact H1 - H2 = +15 m
+  let rev_inp =
+    #|[JUNCTIONS]
+    #|J1 0 30
+    #|J2 0 0
+    #|[RESERVOIRS]
+    #|R2 80
+    #|[PIPES]
+    #|P2 R2 J2 200 250 130 0 Open
+    #|[VALVES]
+    #|V_PBV J1 J2 200 PBV 15 2.0
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|[END]
+  let s_rev = @epanet.Network::from_inp(rev_inp)
+    .unwrap()
+    .solve_steady_state()
+    .unwrap()
+  assert_true(s_rev.converged && s_rev.audit.certified)
+  assert_tol_cd(find_lk_cd(s_rev, "V_PBV").flow, -30.0, 1.0e-6)
+  assert_tol_cd(find_lk_cd(s_rev, "V_PBV").headloss, 15.0, 1.0e-8)
+}
+
+///|
+test "TCV uses setting only when Active and minor_loss only when forced OPEN" {
+  let base_inp =
+    #|[JUNCTIONS]
+    #|J1 0 0
+    #|J2 0 40
+    #|[RESERVOIRS]
+    #|R1 80
+    #|[PIPES]
+    #|P1 R1 J1 200 200 130 0 Open
+    #|[VALVES]
+    #|V_TCV J1 J2 200 TCV 10 5.0
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|[END]
+  let s_act = @epanet.Network::from_inp(base_inp)
+    .unwrap()
+    .solve_steady_state()
+    .unwrap()
+  let s_open = @epanet.Network::from_inp(
+      base_inp.replace(old="[OPTIONS]", new="[STATUS]\nV_TCV OPEN\n[OPTIONS]"),
+    )
+    .unwrap()
+    .solve_steady_state()
+    .unwrap()
+  assert_true(s_act.audit.certified && s_open.audit.certified)
+  assert_eq(find_lk_cd(s_act, "V_TCV").status, @epanet.Active)
+  assert_eq(find_lk_cd(s_open, "V_TCV").status, @epanet.Open)
+  // Setting K=10 vs minor_loss K=5 -> exact 2:1 headloss ratio
+  assert_tol_cd(
+    find_lk_cd(s_act, "V_TCV").headloss / find_lk_cd(s_open, "V_TCV").headloss,
+    2.0,
+    1.0e-5,
+  )
+}
+
+///|
+test "constant-power pump follows SPEED^3 affinity law and SG head invariance per EPANET 2.2" {
+  let inp =
+    #|[JUNCTIONS]
+    #|J1 0 40
+    #|[RESERVOIRS]
+    #|R1 10
+    #|[PUMPS]
+    #|PMP1 R1 J1 POWER 25 SPEED 0.8
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Specific Gravity 1.15
+    #|[END]
+  let snap = @epanet.Network::from_inp(inp)
+    .unwrap()
+    .solve_steady_state()
+    .unwrap()
+  assert_true(snap.converged && snap.audit.certified)
+  // H_gain = (25 kW * 0.8^3) / (9.80665 * 0.04 m3/s) = 32.6455 m -> H(J1) = 42.6455 m
+  let j1 = find_nd_cd(snap, "J1")
+  assert_tol_cd(j1.head, 42.6455, 2.0e-3)
+  assert_tol_cd(j1.pressure, j1.head * 1.15, 1.0e-4)
+}
+
+///|
+test "cylindrical Tank MinVol > 0 preserves dead storage volume during water quality mixing" {
+  let inp =
+    #|[JUNCTIONS]
+    #|J1 0 0
+    #|[RESERVOIRS]
+    #|R1 80
+    #|[TANKS]
+    #|T1 50 2.0 2.0 10.0 10.0 500.0
+    #|[PIPES]
+    #|P1 R1 J1 100 200 130 0 Open
+    #|P2 J1 T1 100 200 130 0 Open
+    #|[QUALITY]
+    #|R1 2.0
+    #|J1 0.0
+    #|T1 0.0
+    #|[TIMES]
+    #|Duration 1:00
+    #|Hydraulic Timestep 1:00
+    #|Quality Timestep 0:02
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Quality Chlorine mg/L
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  let eps = net.solve_eps().unwrap()
+  let qual = net.solve_water_quality(eps).unwrap()
+  let c_t1 = qval_cd(qual.final_node_values, "T1")
+  // With MinVol=500 m3, diluted concentration is ~1.10 mg/L (vs ~1.60 mg/L if MinVol were ignored)
+  assert_true(c_t1 > 1.0 && c_t1 < 1.2)
+}
+
+///|
+test "SOURCES without explicit pattern ignore default OPTIONS Pattern and Reservoir MASS works" {
+  let inp =
+    #|[JUNCTIONS]
+    #|J1 0 10
+    #|[RESERVOIRS]
+    #|R1 90
+    #|[PIPES]
+    #|P1 R1 J1 100 200 130 0 Open
+    #|[PATTERNS]
+    #|P_DEM 2.0 2.0
+    #|[QUALITY]
+    #|R1 0.5
+    #|J1 0.0
+    #|[SOURCES]
+    #|R1 MASS 1200.0
+    #|[TIMES]
+    #|Duration 2:00
+    #|Hydraulic Timestep 1:00
+    #|Quality Timestep 0:02
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Pattern P_DEM
+    #|Quality Chlorine mg/L
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  let eps = net.solve_eps().unwrap()
+  let qual = net.solve_water_quality(eps).unwrap()
+  // Demand is 10 * 2.0 = 20 LPS = 1200 L/min; MASS 1200 mg/min (pattern-free!) -> exact 1.0 mg/L!
+  assert_tol_cd(qval_cd(qual.final_node_values, "R1"), 1.0, 1.0e-6)
+  assert_tol_cd(qval_cd(qual.final_node_values, "J1"), 1.0, 1.0e-3)
+}
+
+///|
+test "ORDER WALL 0 matches exact volumetric mg/(L*day) scaling in both SI and US units" {
+  let inp_si =
+    #|[JUNCTIONS]
+    #|J1 0 10
+    #|J2 0 10
+    #|[RESERVOIRS]
+    #|R1 90
+    #|[PIPES]
+    #|P1 R1 J1 1000 200 130 0 Open
+    #|P2 J1 J2 1000 200 130 0 Open
+    #|[QUALITY]
+    #|R1 2.0
+    #|J1 2.0
+    #|J2 2.0
+    #|[REACTIONS]
+    #|Order Bulk 1
+    #|Order Wall 0
+    #|Global Bulk -0.5
+    #|Global Wall -50.0
+    #|[TIMES]
+    #|Duration 4:00
+    #|Hydraulic Timestep 1:00
+    #|Quality Timestep 0:02
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Quality Chlorine mg/L
+    #|[END]
+  let net = @epanet.Network::from_inp(inp_si).unwrap()
+  let q = net.solve_water_quality(net.solve_eps().unwrap()).unwrap()
+  // Official EPANET 2.2 C gives J2 ~ 1.8956 mg/L (not ~0.35 mg/L!)
+  assert_tol_cd(qval_cd(q.final_node_values, "J2"), 1.8956, 2.0e-2)
+}
+
+///|
+test "RULES parser accepts IS ABOVE and IS BELOW and OPTIONS accepts undefined default Pattern 1" {
+  let inp =
+    #|[JUNCTIONS]
+    #|J1 0 25
+    #|[RESERVOIRS]
+    #|R1 80
+    #|[TANKS]
+    #|T1 50 3.0 1.0 5.0 8.0 0
+    #|[PIPES]
+    #|P1 R1 J1 300 200 130 0 Open
+    #|P2 J1 T1 200 200 130 0 Open
+    #|[RULES]
+    #|RULE R1
+    #|IF TANK T1 LEVEL IS ABOVE 4.0
+    #|THEN PIPE P1 STATUS IS CLOSED
+    #|ELSE PIPE P1 STATUS IS OPEN
+    #|PRIORITY 1
+    #|[TIMES]
+    #|Duration 4:00
+    #|Hydraulic Timestep 1:00
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Pattern 1
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  assert_true(net.validate() is Ok(_))
+  let eps = net.solve_eps().unwrap()
+  assert_true(eps.summary.all_converged && eps.summary.all_certified)
+}
+
+///|
+test "in-step junction pressure switch responds at the exact triggering timestep" {
+  let inp =
+    #|[JUNCTIONS]
+    #|J1 10 20 P1
+    #|J2 10 20 P1
+    #|[RESERVOIRS]
+    #|R1 70
+    #|[PIPES]
+    #|P1 R1 J1 400 200 130 0 Open
+    #|P2 J1 J2 400 150 130 0 Open
+    #|P3 R1 J2 600 150 130 0 Closed
+    #|[PATTERNS]
+    #|P1 1.0 2.0 3.0 1.0 1.0 1.0
+    #|[CONTROLS]
+    #|LINK P3 OPEN IF NODE J2 BELOW 40
+    #|LINK P3 CLOSED AT CLOCKTIME 10:00 AM
+    #|[TIMES]
+    #|Duration 6:00
+    #|Hydraulic Timestep 1:00
+    #|Start Clocktime 6:00 AM
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|[END]
+  let eps = @epanet.Network::from_inp(inp).unwrap().solve_eps().unwrap()
+  assert_true(eps.summary.all_converged && eps.summary.all_certified)
+  // At t=0 (6 AM), P3 is closed; at t=1h (7 AM), demand jumps 2x -> P3 opens IMMEDIATELY at t=1h!
+  assert_eq(find_lk_cd(eps.snapshots[0], "P3").status, @epanet.Closed)
+  assert_eq(find_lk_cd(eps.snapshots[1], "P3").status, @epanet.Open)
+  // At t=4h (10 AM), AT CLOCKTIME closes P3 again
+  assert_eq(find_lk_cd(eps.snapshots[4], "P3").status, @epanet.Closed)
+}
+
+///|
+test "Darcy-Weisbach ROUGHNESS CORRELATION uses unit-consistent ln(D/e) across SI and US" {
+  let inp =
+    #|[JUNCTIONS]
+    #|J1 0 10
+    #|J2 0 10
+    #|[RESERVOIRS]
+    #|R1 90
+    #|[PIPES]
+    #|P1 R1 J1 1000 200 0.5 0 Open
+    #|P2 J1 J2 1000 200 0.5 0 Open
+    #|[QUALITY]
+    #|R1 2.0
+    #|J1 2.0
+    #|J2 2.0
+    #|[REACTIONS]
+    #|Order Bulk 1
+    #|Order Wall 1
+    #|Global Bulk 0
+    #|Global Wall 0
+    #|Roughness Correlation -1.0
+    #|[TIMES]
+    #|Duration 4:00
+    #|Hydraulic Timestep 1:00
+    #|Quality Timestep 0:02
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss D-W
+    #|Quality Chlorine mg/L
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  let q = net.solve_water_quality(net.solve_eps().unwrap()).unwrap()
+  // Official EPANET 2.2 C gives J1 ~ 1.8866, J2 ~ 1.6961 mg/L
+  assert_tol_cd(qval_cd(q.final_node_values, "J1"), 1.8866, 1.0e-2)
+  assert_tol_cd(qval_cd(q.final_node_values, "J2"), 1.6961, 1.0e-2)
+}
+
+///|
+test "flat SPA Sparse LU matches dense LU on indefinite saddle-point systems" {
+  let n = 60
+  let bldr = @epanet.SparseLinearBuilder::new(n)
+  let dense = Array::make(n * n, 0.0)
+  let rhs = Array::make(n, 0.0)
+  // Tridiagonal SPD block [0..58) + two augmented Lagrange multiplier saddle rows 58, 59
+  for i in 0..<58 {
+    let diag = 4.0 + i.to_double() * 0.05
+    bldr.add(i, i, diag)
+    dense[i * n + i] = diag
+    if i > 0 {
+      bldr.add(i, i - 1, -1.0)
+      dense[i * n + (i - 1)] = -1.0
+    }
+    if i + 1 < 58 {
+      bldr.add(i, i + 1, -1.0)
+      dense[i * n + (i + 1)] = -1.0
+    }
+    rhs[i] = (i + 1).to_double()
+  }
+  // Saddle row 58: x[10] - x[20] = 5.0 (like active PBV)
+  bldr.add(10, 58, 1.0)
+  bldr.add(20, 58, -1.0)
+  bldr.set(58, 10, 1.0)
+  bldr.set(58, 20, -1.0)
+  dense[10 * n + 58] = 1.0
+  dense[20 * n + 58] = -1.0
+  dense[58 * n + 10] = 1.0
+  dense[58 * n + 20] = -1.0
+  rhs[58] = 5.0
+  // Saddle row 59: x[40] = 12.0 (like active PRV)
+  bldr.add(39, 59, 1.0)
+  bldr.add(40, 59, -1.0)
+  bldr.set(59, 40, 1.0)
+  dense[39 * n + 59] = 1.0
+  dense[40 * n + 59] = -1.0
+  dense[59 * n + 40] = 1.0
+  rhs[59] = 12.0
+
+  let x_dense = @epanet.solve_linear_system(n, dense, rhs, 1).unwrap()
+  let x_sparse = @epanet.solve_sparse_lu(bldr, rhs, 1).unwrap()
+  for i in 0..<n {
+    assert_tol_cd(x_sparse[i], x_dense[i], 1.0e-10)
+  }
 }

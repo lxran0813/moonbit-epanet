@@ -154,6 +154,20 @@ def main() -> int:
         assert rc == 2
         checks += 1
 
+        # 16. --stdin without trailing '-' (matching README.md quickstart) + fireflow --stdin + rpt error exit 2
+        pda_bytes = (EX / "pda_gpv.inp").read_bytes()
+        rc, out, _ = run_cli(["solve", "--stdin"], stdin_bytes=pda_bytes)
+        assert rc == 0 and json.loads(out)["snapshot"]["audit"]["demand_model"] == "PDA"
+        checks += 1
+        rc, out, _ = run_cli(["fireflow", "--stdin", "50", "15"], stdin_bytes=(EX / "two_loop.inp").read_bytes())
+        assert rc == 0 and json.loads(out)["report"]["all_passed"] is True
+        checks += 1
+        bad_rpt_inp = tdp / "bad_rpt.inp"
+        bad_rpt_inp.write_text("[JUNCTIONS]\nJ1 bad_num 10\n[END]\n", encoding="utf-8")
+        rc, _, err = run_cli(["rpt", str(bad_rpt_inp)])
+        assert rc == 2 and json.loads(err)["ok"] is False
+        checks += 1
+
     print(f"PASS All {checks} CLI consumer contract & boundary checks passed!")
     return 0
 

@@ -45,7 +45,7 @@ jobs:
       - name: Typecheck all targets with --deny-warn
         run: moon check --target all --deny-warn
 
-      - name: Run 124 tests (incl. README.mbt.md doc-tests) on JS, Wasm-GC, and Native
+      - name: Run 135 tests (incl. README.mbt.md doc-tests) on JS, Wasm-GC, and Native
         run: |
           moon test --target js --deny-warn
           moon test --target wasm-gc --deny-warn
@@ -62,7 +62,7 @@ jobs:
           moon package --list
           python3 tools/ci-package.py
 
-      - name: Verify Node.js CLI consumer contracts (23 checks)
+      - name: Verify Node.js CLI consumer contracts (26 checks)
         run: python3 tools/ci-consumers.py
 
       - name: Verify standalone external public-package consumer on 3 backends
@@ -78,7 +78,7 @@ jobs:
           moon run cmd/render_report --target wasm-gc > /tmp/net1_report.html
           head -n 3 /tmp/net1_report.html
 
-      - name: Run Python+NumPy oracle and official US EPA EPANET 2.2 C engine cross-verification
+      - name: Run Python+NumPy oracle and 20 official US EPA EPANET 2.2 C cross-verifications
         run: |
           python3 -m pip install --quiet numpy six wntr==1.5.0
           python3 verification/verify_oracle.py
