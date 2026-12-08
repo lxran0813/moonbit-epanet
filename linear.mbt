@@ -241,8 +241,9 @@ pub fn compute_min_degree_ordering(
 
 ///|
 /// Solve sparse linear system `A * x = b` directly using a caller-supplied fill-reducing
-/// permutation `perm` and sparse scaled partial-pivoting LU elimination.
-/// Allows GGA iterations with unchanged sparsity structure to reuse the MD ordering.
+/// permutation `perm` and flat sparse-accumulator (SPA) scaled partial-pivoting LU elimination.
+/// Avoids hash-map probes and per-row allocations inside the elimination loop while preserving
+/// exact scaled partial-pivoting stability on indefinite PRV/PSV/PBV saddle-point Jacobians.
 pub fn solve_sparse_lu_with_perm(
   builder : SparseLinearBuilder,
   b : Array[Double],
@@ -258,24 +259,29 @@ pub fn solve_sparse_lu_with_perm(
     inv_perm[perm[new_i]] = new_i
   }
 
-  // Permute rows, columns, and rhs into sparse working maps + active column buckets
-  let rows : Array[Map[Int32, Double]] = []
+  // Permute rows, columns, and rhs into flat row-compressed arrays + active column buckets
+  let row_cols : Array[Array[Int32]] = []
+  let row_vals : Array[Array[Double]] = []
   let col_rows : Array[Array[Int32]] = []
   let rhs = Array::make(n, 0.0)
   let scale = Array::make(n, 0.0)
   for _ in 0..<n {
-    rows.push(Map([]))
+    row_cols.push([])
+    row_vals.push([])
     col_rows.push([])
   }
   for new_r in 0..<n {
     let old_r = perm[new_r]
     rhs[new_r] = b[old_r]
     let mut rmax = 0.0
+    let rc = row_cols[new_r]
+    let rv = row_vals[new_r]
     builder.rows[old_r].each(fn(old_c, v) {
       let av = v.abs()
       if av > 1.0e-30 {
         let new_c = inv_perm[old_c]
-        rows[new_r][new_c] = v
+        rc.push(new_c)
+        rv.push(v)
         col_rows[new_c].push(new_r)
         if av > rmax {
           rmax = av
@@ -295,28 +301,53 @@ pub fn solve_sparse_lu_with_perm(
 
   let row_used = Array::make(n, false)
   let elim_row = Array::make(n, -1)
+  let cand_seen = Array::make(n, -1)
+  let work = Array::make(n, 0.0)
+  let work_mark = Array::make(n, 0)
+  let mut stamp : Int32 = 0
 
-  // Sparse Gaussian elimination with scaled partial pivoting (no physical row swaps)
+  // Reusable per-step buffers (avoiding allocations inside the elimination loop)
+  let active_rows : Array[Int32] = []
+  let active_pos : Array[Int32] = []
+  let active_val : Array[Double] = []
+  let piv_cols : Array[Int32] = []
+  let piv_vals : Array[Double] = []
+
+  // Sparse Gaussian elimination with scaled partial pivoting and O(1) SPA scatter/gather
   for k in 0..<n {
     let cands = col_rows[k]
+    active_rows.clear()
+    active_pos.clear()
+    active_val.clear()
     let mut piv : Int32 = -1
     let mut best_ratio = -1.0
     let mut piv_val = 0.0
     for r in cands {
-      if row_used[r] {
+      if row_used[r] || cand_seen[r] == k {
         continue
       }
-      match rows[r].get(k) {
-        Some(v) => {
-          let av = v.abs()
-          let ratio = av / scale[r]
-          if ratio > best_ratio {
-            best_ratio = ratio
-            piv = r
-            piv_val = v
-          }
+      cand_seen[r] = k
+      let rc = row_cols[r]
+      let rv = row_vals[r]
+      let mut found_pos : Int32 = -1
+      for idx in 0..<rc.length() {
+        if rc[idx] == k {
+          found_pos = idx
+          break
         }
-        None => ()
+      }
+      if found_pos < 0 {
+        continue
+      }
+      let v = rv[found_pos]
+      active_rows.push(r)
+      active_pos.push(found_pos)
+      active_val.push(v)
+      let ratio = v.abs() / scale[r]
+      if ratio > best_ratio {
+        best_ratio = ratio
+        piv = r
+        piv_val = v
       }
     }
     if piv < 0 || best_ratio < 1.0e-16 || piv_val.abs() < 1.0e-18 {
@@ -330,49 +361,79 @@ pub fn solve_sparse_lu_with_perm(
     row_used[piv] = true
     elim_row[k] = piv
 
-    // Extract pivot row entries with column > k for fast inner elimination loop
-    let piv_entries : Array[(Int32, Double)] = []
-    rows[piv].each(fn(c, v) {
+    // Extract pivot row entries with column > k
+    piv_cols.clear()
+    piv_vals.clear()
+    let p_rc = row_cols[piv]
+    let p_rv = row_vals[piv]
+    for idx in 0..<p_rc.length() {
+      let c = p_rc[idx]
+      let v = p_rv[idx]
       if c > k && v.abs() > 1.0e-30 {
-        piv_entries.push((c, v))
+        piv_cols.push(c)
+        piv_vals.push(v)
       }
-    })
+    }
+    let n_piv = piv_cols.length()
     let rhs_piv = rhs[piv]
 
-    for r in cands {
-      if row_used[r] {
+    for ai in 0..<active_rows.length() {
+      let r = active_rows[ai]
+      if r == piv {
         continue
       }
-      let a_rk = match rows[r].get(k) {
-        Some(v) => v
-        None => continue
+      let pos_k = active_pos[ai]
+      let a_rk = active_val[ai]
+      let rc = row_cols[r]
+      let rv = row_vals[r]
+      // Swap-remove column k from row r
+      let last = rc.length() - 1
+      if pos_k != last {
+        rc[pos_k] = rc[last]
+        rv[pos_k] = rv[last]
       }
-      rows[r].remove(k)
+      ignore(rc.pop())
+      ignore(rv.pop())
       if a_rk.abs() <= 1.0e-30 {
         continue
       }
       let factor = a_rk / piv_val
       rhs[r] -= factor * rhs_piv
-      let row_r = rows[r]
-      for entry in piv_entries {
-        let (c, pv) = entry
-        match row_r.get(c) {
-          Some(old_v) => {
-            let nv = old_v - factor * pv
-            if nv.abs() <= 1.0e-30 {
-              row_r.remove(c)
-            } else {
-              row_r[c] = nv
-            }
-          }
-          None => {
-            let nv = -factor * pv
-            if nv.abs() > 1.0e-30 {
-              row_r[c] = nv
-              col_rows[c].push(r)
-            }
-          }
+      if n_piv == 0 {
+        continue
+      }
+      stamp += 1
+      for idx in 0..<rc.length() {
+        let c = rc[idx]
+        work[c] = rv[idx]
+        work_mark[c] = stamp
+      }
+      for pi in 0..<n_piv {
+        let c = piv_cols[pi]
+        let delta = -factor * piv_vals[pi]
+        if work_mark[c] == stamp {
+          work[c] += delta
+        } else if delta.abs() > 1.0e-30 {
+          work[c] = delta
+          work_mark[c] = stamp
+          rc.push(c)
+          rv.push(delta)
+          col_rows[c].push(r)
         }
+      }
+      let mut w = 0
+      for idx in 0..<rc.length() {
+        let c = rc[idx]
+        let nv = work[c]
+        if nv.abs() > 1.0e-30 {
+          rc[w] = c
+          rv[w] = nv
+          w += 1
+        }
+      }
+      while rc.length() > w {
+        ignore(rc.pop())
+        ignore(rv.pop())
       }
     }
   }
@@ -384,13 +445,17 @@ pub fn solve_sparse_lu_with_perm(
     let p = elim_row[k]
     let mut sum = rhs[p]
     let mut diag = 0.0
-    rows[p].each(fn(c, v) {
+    let rc = row_cols[p]
+    let rv = row_vals[p]
+    for idx in 0..<rc.length() {
+      let c = rc[idx]
+      let v = rv[idx]
       if c == k {
         diag = v
       } else if c > k {
         sum -= v * y[c]
       }
-    })
+    }
     let val = sum / diag
     if !val.is_finite() {
       return Err(
