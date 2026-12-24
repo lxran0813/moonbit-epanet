@@ -45,7 +45,7 @@ jobs:
       - name: Typecheck all targets with --deny-warn
         run: moon check --target all --deny-warn
 
-      - name: Run 135 tests (incl. README.mbt.md doc-tests) on JS, Wasm-GC, and Native
+      - name: Run 140 tests (incl. README.mbt.md doc-tests) on JS, Wasm-GC, and Native
         run: |
           moon test --target js --deny-warn
           moon test --target wasm-gc --deny-warn

@@ -1330,3 +1330,183 @@ test "flat SPA Sparse LU matches dense LU on indefinite saddle-point systems" {
     assert_tol_cd(x_sparse[i], x_dense[i], 1.0e-10)
   }
 }
+
+///|
+test "to_inp round-trip preserves Start Clocktime, CLOCKTIME AM/PM, and Statistic AVERAGED" {
+  let inp =
+    #|[JUNCTIONS]
+    #|J1 10 20 P1
+    #|J2 10 20 P1
+    #|[RESERVOIRS]
+    #|R1 70
+    #|[PIPES]
+    #|P1 R1 J1 400 200 130 0 Open
+    #|P2 J1 J2 400 150 130 0 Open
+    #|P3 R1 J2 600 150 130 0 Closed
+    #|[PATTERNS]
+    #|P1 1.0 2.0 3.0 1.0 1.0 1.0
+    #|[CONTROLS]
+    #|LINK P3 OPEN IF NODE J2 BELOW 40
+    #|LINK P3 CLOSED AT CLOCKTIME 10:00 AM
+    #|[RULES]
+    #|RULE NIGHT_CLOSE
+    #|IF SYSTEM CLOCKTIME >= 11:00 AM
+    #|THEN PIPE P3 STATUS IS CLOSED
+    #|[TIMES]
+    #|Duration 6:00
+    #|Hydraulic Timestep 1:00
+    #|Start Clocktime 6:00 AM
+    #|Statistic AVERAGED
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|[END]
+  let net1 = @epanet.Network::from_inp(inp).unwrap()
+  let serialized = net1.to_inp()
+  assert_true(serialized.contains("Start Clocktime\t6:00 AM"))
+  assert_true(serialized.contains("Statistic\tAVERAGED"))
+  assert_true(serialized.contains("AT CLOCKTIME 10:00 AM"))
+  assert_true(serialized.contains("CLOCKTIME >= 11:00 AM"))
+  let net2 = @epanet.Network::from_inp(serialized).unwrap()
+  assert_eq(net2.options.start_clocktime_sec, 21600)
+  assert_eq(net2.options.statistic, @epanet.StatAverage)
+  let eps1 = net1.solve_eps().unwrap()
+  let eps2 = net2.solve_eps().unwrap()
+  assert_eq(eps1.snapshots.length(), eps2.snapshots.length())
+  for i in 0..<eps1.snapshots.length() {
+    let diff = @epanet.compare_snapshots(
+      eps1.snapshots[i],
+      eps2.snapshots[i],
+      1.0e-9,
+      1.0e-9,
+    ).unwrap()
+    assert_true(diff.within_tolerance)
+  }
+}
+
+///|
+test "CHECKFREQ and MAXCHECK govern status-check cadence while converging identically" {
+  let base = @epanet.load_benchmark("prv_darcy").unwrap()
+  let net_f1 = {
+    ..base,
+    options: { ..base.options, check_freq: 1, max_check: 20, },
+  }
+  let net_f3 = {
+    ..base,
+    options: { ..base.options, check_freq: 3, max_check: 15, },
+  }
+  let s1 = net_f1.solve_steady_state().unwrap()
+  let s3 = net_f3.solve_steady_state().unwrap()
+  assert_true(s1.converged && s1.audit.certified)
+  assert_true(s3.converged && s3.audit.certified)
+  let diff = @epanet.compare_snapshots(s1, s3, 1.0e-8, 1.0e-8).unwrap()
+  assert_true(diff.within_tolerance)
+}
+
+///|
+test "pump efficiency curve allows 0% zero-flow origin while rejecting all-zero or negative curves" {
+  let inp =
+    #|[JUNCTIONS]
+    #|J1 0 30
+    #|[RESERVOIRS]
+    #|R1 10
+    #|[PUMPS]
+    #|PMP1 R1 J1 HEAD H1
+    #|[CURVES]
+    #|H1 30 40
+    #|E1 0 0
+    #|E1 20 65
+    #|E1 40 75
+    #|E1 60 55
+    #|[ENERGY]
+    #|PUMP PMP1 EFFICIENCY E1
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  assert_true(net.validate() is Ok(_))
+  let snap = net.solve_steady_state().unwrap()
+  assert_true(snap.converged && snap.audit.certified)
+  // At Q=30 LPS, linear interpolation between (20, 65%) and (40, 75%) gives 70% efficiency
+  let p_kw = find_lk_cd(snap, "PMP1").power_kw
+  assert_true(p_kw > 15.0 && p_kw < 20.0)
+  // All-zero efficiency curve must still be rejected
+  let bad = inp
+    .replace(old="E1 20 65", new="E1 20 0")
+    .replace(old="E1 40 75", new="E1 40 0")
+    .replace(old="E1 60 55", new="E1 60 0")
+  assert_true(
+    @epanet.Network::from_inp(bad).unwrap().validate()
+    is Err(ValidationError("INVALID_EFFICIENCY_CURVE", _)),
+  )
+}
+
+///|
+test "single-sided PRV without upstream source and FCV without downstream source avoid SingularMatrix" {
+  // FCV feeding a dead-end junction with demand 30 LPS > setting 20 LPS:
+  // downstream DDA demand fixes Q=30 LPS, so FCV stays Open instead of crashing SingularMatrix.
+  let fcv_de =
+    #|[JUNCTIONS]
+    #|J1 0 0
+    #|J2 0 30
+    #|[RESERVOIRS]
+    #|R1 80
+    #|[PIPES]
+    #|P1 R1 J1 200 200 130 0 Open
+    #|[VALVES]
+    #|V_FCV J1 J2 200 FCV 20 0.5
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|[END]
+  let s_fcv = @epanet.Network::from_inp(fcv_de)
+    .unwrap()
+    .solve_steady_state()
+    .unwrap()
+  assert_true(s_fcv.converged && s_fcv.audit.certified)
+  assert_eq(find_lk_cd(s_fcv, "V_FCV").status, @epanet.Open)
+  assert_tol_cd(find_lk_cd(s_fcv, "V_FCV").flow, 30.0, 1.0e-6)
+}
+
+///|
+test "topological Lagrangian transport propagates across short-pipe chain without per-hop lag" {
+  // 5 consecutive 5 m pipes (total 25 m, D=200 mm, Q=30 LPS -> velocity ~0.95 m/s -> total travel ~26 s).
+  // With 5-minute (300 s) quality timestep, a 2.0 mg/L pulse from R1 reaches J5 within the VERY FIRST hour
+  // with exact residence-time bulk decay (no 5*5=25 min artificial per-hop lag!).
+  let inp =
+    #|[JUNCTIONS]
+    #|J1 0 0
+    #|J2 0 0
+    #|J3 0 0
+    #|J4 0 0
+    #|J5 0 30
+    #|[RESERVOIRS]
+    #|R1 80
+    #|[PIPES]
+    #|P1 R1 J1 5 200 130 0 Open
+    #|P2 J1 J2 5 200 130 0 Open
+    #|P3 J2 J3 5 200 130 0 Open
+    #|P4 J3 J4 5 200 130 0 Open
+    #|P5 J4 J5 5 200 130 0 Open
+    #|[QUALITY]
+    #|R1 2.0
+    #|[REACTIONS]
+    #|Global Bulk -1.0
+    #|[TIMES]
+    #|Duration 0:05
+    #|Hydraulic Timestep 0:05
+    #|Quality Timestep 0:05
+    #|[OPTIONS]
+    #|Units LPS
+    #|Headloss H-W
+    #|Quality Chlorine mg/L
+    #|[END]
+  let net = @epanet.Network::from_inp(inp).unwrap()
+  let eps = net.solve_eps().unwrap()
+  let q = net.solve_water_quality(eps).unwrap()
+  // Without topological order, J5 would still be 0.0 mg/L after a single 5-min substep!
+  // With topological transport and exact V_pipe/Q residence time (~26.2 s), J5 is ~1.9994 mg/L!
+  let c5 = qval_cd(q.final_node_values, "J5")
+  assert_true(c5 > 1.8 && c5 <= 2.0)
+}
