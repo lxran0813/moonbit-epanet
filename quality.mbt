@@ -686,6 +686,71 @@ pub fn Network::solve_water_quality(
       }
     }
 
+    // Build directed flow topology & Kahn topological node order once per hydraulic interval.
+    // Upstream-to-downstream topological transport eliminates artificial 1-substep phase lag
+    // across short-pipe chains and propagates arbitrary-length zero-length pump/valve chains
+    // instantaneously within each quality substep (matching EPANET 2.2 transport()).
+    let link_abs_q = Array::make(n_links, 0.0)
+    let link_up = Array::make(n_links, 0)
+    let link_down = Array::make(n_links, 0)
+    let link_dir = Array::make(n_links, 1)
+    let out_links : Array[Array[Int32]] = []
+    let in_deg = Array::make(n_nodes, 0)
+    for _ in 0..<n_nodes {
+      out_links.push([])
+    }
+    for k in 0..<n_links {
+      let lr = cur_snap.links[k]
+      if lr.status == Closed {
+        continue
+      }
+      let q_cfs = flow_to_cfs(lr.flow, units)
+      if q_cfs.abs() < 1.0e-7 {
+        continue
+      }
+      let u = node_idx[lr.node1]
+      let v = node_idx[lr.node2]
+      let (up, down, dir) = if q_cfs >= 0.0 { (u, v, 1) } else { (v, u, -1) }
+      link_abs_q[k] = q_cfs.abs()
+      link_up[k] = up
+      link_down[k] = down
+      link_dir[k] = dir
+      out_links[up].push(k)
+      // Reservoirs and tanks act as fixed/storage boundaries whose outgoing quality is
+      // determined before current-substep inflow mixing, so only junction edges add in-degree.
+      if node_kind[down] == JunctionNode {
+        in_deg[down] += 1
+      }
+    }
+    let topo_order : Array[Int32] = []
+    let topo_seen = Array::make(n_nodes, false)
+    let mut th = 0
+    for i in 0..<n_nodes {
+      if node_kind[i] != JunctionNode || in_deg[i] == 0 {
+        topo_order.push(i)
+        topo_seen[i] = true
+      }
+    }
+    while th < topo_order.length() {
+      let u = topo_order[th]
+      th += 1
+      for k in out_links[u] {
+        let down = link_down[k]
+        if node_kind[down] == JunctionNode && !topo_seen[down] {
+          in_deg[down] -= 1
+          if in_deg[down] == 0 {
+            topo_order.push(down)
+            topo_seen[down] = true
+          }
+        }
+      }
+    }
+    for i in 0..<n_nodes {
+      if !topo_seen[i] {
+        topo_order.push(i)
+      }
+    }
+
     let mut t = t_start
     while t < t_end {
       let mut next_t = if t + qdt_sec > t_end { t_end } else { t + qdt_sec }
@@ -830,22 +895,12 @@ pub fn Network::solve_water_quality(
         }
       }
 
-      // Pre-compute total outgoing volume per node & exact outflow quality for every tank
-      // (essential so FIFO/LIFO/2COMP send exact popped parcel quality to outgoing links)
+      // Pre-compute outgoing volumes per node & peek exact tank outflow quality for all 4 mixing models
       let planned_out_vol = Array::make(n_nodes, 0.0)
       for k in 0..<n_links {
-        let lr = cur_snap.links[k]
-        if lr.status == Closed {
-          continue
+        if link_abs_q[k] > 0.0 {
+          planned_out_vol[link_up[k]] += link_abs_q[k] * dt_s
         }
-        let q_cfs = flow_to_cfs(lr.flow, units)
-        if q_cfs.abs() < 1.0e-7 {
-          continue
-        }
-        let u = node_idx[lr.node1]
-        let v = node_idx[lr.node2]
-        let up = if q_cfs >= 0.0 { u } else { v }
-        planned_out_vol[up] += q_cfs.abs() * dt_s
       }
       let tank_out_q = Array::make(n_nodes, 0.0)
       for i in 0..<n_nodes {
@@ -867,121 +922,185 @@ pub fn Network::solve_water_quality(
         }
       }
 
-      // 2. Release downstream volumes from flowing links & accumulate nodal inflow mass.
-      //    First propagate zero-length links (pumps & valves) instantaneously so downstream
-      //    discharge junctions feed outgoing pipes within the same substep (matching EPANET 2.2).
+      // 2. Topological upstream-to-downstream transport:
+      //    For each node in flow order: mix arrived inflows & apply [SOURCES] (for junctions),
+      //    then immediately release outgoing links and enqueue fresh upstream parcels.
       let in_vol = Array::make(n_nodes, 0.0)
       let in_mass = Array::make(n_nodes, 0.0)
       let out_vol = Array::make(n_nodes, 0.0)
-      let pre_q = Array::make(n_nodes, 0.0)
-      for i in 0..<n_nodes {
-        pre_q[i] = tank_out_q[i]
-      }
-      let mut pass_zl = 0
-      while pass_zl < 2 {
-        let zl_vol = Array::make(n_nodes, 0.0)
-        let zl_mass = Array::make(n_nodes, 0.0)
-        for k in n_pipes..<n_links {
-          let lr = cur_snap.links[k]
-          if lr.status == Closed {
-            continue
-          }
-          let q_cfs = flow_to_cfs(lr.flow, units)
-          if q_cfs.abs() < 1.0e-7 {
-            continue
-          }
-          let u = node_idx[lr.node1]
-          let v = node_idx[lr.node2]
-          let (up, down) = if q_cfs >= 0.0 { (u, v) } else { (v, u) }
-          let v_move = q_cfs.abs() * dt_s
-          zl_vol[down] += v_move
-          zl_mass[down] += v_move * pre_q[up]
-        }
-        for i in 0..<n_nodes {
-          if node_kind[i] == JunctionNode && zl_vol[i] > 1.0e-12 {
-            pre_q[i] = zl_mass[i] / zl_vol[i]
-          }
-        }
-        pass_zl += 1
-      }
 
-      for k in 0..<n_links {
-        let lr = cur_snap.links[k]
-        if lr.status == Closed {
-          continue
-        }
-        let q_cfs = flow_to_cfs(lr.flow, units)
-        if q_cfs.abs() < 1.0e-7 {
-          continue
-        }
-        let u = node_idx[lr.node1]
-        let v = node_idx[lr.node2]
-        let (up, down, dir) = if q_cfs >= 0.0 { (u, v, 1) } else { (v, u, -1) }
-        let v_move = q_cfs.abs() * dt_s
-        out_vol[up] += v_move
-        let up_q = pre_q[up]
-
-        if k < n_pipes {
-          let segs = segments[k]
-          if dir != seg_flow_dir[k] {
-            segs.rev_in_place()
-            seg_flow_dir[k] = dir
-          }
-          let mut rem = v_move
-          let mut released_mass = 0.0
-          let mut consumed_idx = 0
-          while rem > 1.0e-12 && consumed_idx < segs.length() {
-            let p = segs[consumed_idx]
-            if p.vol_ft3 <= rem + 1.0e-12 {
-              released_mass += p.vol_ft3 * p.quality
-              rem -= p.vol_ft3
-              p.vol_ft3 = 0.0
-              consumed_idx += 1
-            } else {
-              released_mass += rem * p.quality
-              p.vol_ft3 -= rem
-              rem = 0.0
+      for u in topo_order {
+        let mut is_trace_src = false
+        match mode {
+          Trace(src) =>
+            if node_ids[u] == src {
+              node_q[u] = 100.0
+              is_trace_src = true
             }
+          _ => ()
+        }
+        if !is_trace_src && node_kind[u] == JunctionNode {
+          let ext_in_vol = if node_dem_cfs[u] < -1.0e-12 {
+            -node_dem_cfs[u] * dt_s
+          } else {
+            0.0
           }
-          if consumed_idx > 0 {
-            let kept : Array[Parcel] = []
-            for idx in consumed_idx..<segs.length() {
-              if segs[idx].vol_ft3 > 1.0e-12 {
-                kept.push(segs[idx])
-              }
+          let mut tot_in_v = in_vol[u]
+          let mut tot_in_m = in_mass[u]
+          if ext_in_vol > 1.0e-12 {
+            let ext_q = match (mode, source_by_node.get(u)) {
+              (Chemical(_), Some(src)) =>
+                if src.source_type == Concen {
+                  src.strength * source_pat_mult(src.pattern_id, t)
+                } else {
+                  0.0
+                }
+              _ => 0.0
             }
-            segments[k] = kept
+            tot_in_v += ext_in_vol
+            tot_in_m += ext_in_vol * ext_q
           }
-          if rem > 1.0e-12 {
-            let frac = rem / v_move
-            let direct_q = match mode {
-              Age => up_q + dt_hr * frac
+          if tot_in_v > 1.0e-12 {
+            node_q[u] = tot_in_m / tot_in_v
+          } else {
+            match mode {
+              Age => node_q[u] += dt_hr
               Chemical(_) =>
-                advance_chemical(
-                  up_q,
-                  dt_day * frac,
-                  pipe_kb[k],
+                node_q[u] = advance_chemical(
+                  node_q[u],
+                  dt_day,
+                  opts.global_bulk_coeff,
                   opts.bulk_reaction_order,
-                  pipe_kw_eff[k],
-                  opts.wall_reaction_order,
-                  pipe_kf_eff[k],
+                  0.0,
+                  1.0,
+                  0.0,
                   opts.limiting_potential,
                 )
-              _ => up_q
+              Trace(_) | None => ()
             }
-            released_mass += rem * direct_q
           }
-          in_vol[down] += v_move
-          in_mass[down] += released_mass
+          match (mode, source_by_node.get(u)) {
+            (Chemical(_), Some(src)) => {
+              let sval = src.strength * source_pat_mult(src.pattern_id, t)
+              match src.source_type {
+                Concen =>
+                  if tot_in_v <= 1.0e-12 && ext_in_vol <= 1.0e-12 {
+                    node_q[u] = sval
+                  }
+                FlowPaced => node_q[u] = (node_q[u] + sval).max(0.0)
+                Setpoint => node_q[u] = node_q[u].max(sval)
+                Mass => {
+                  let dem_out = if node_dem_cfs[u] > 0.0 {
+                    node_dem_cfs[u] * dt_s
+                  } else {
+                    0.0
+                  }
+                  let flow_vol = (planned_out_vol[u] + dem_out).max(tot_in_v)
+                  if flow_vol > 1.0e-12 {
+                    let mass_added = sval * (dt_s / 60.0)
+                    node_q[u] = (node_q[u] +
+                    mass_added / (flow_vol * LITERS_PER_FT3)).max(0.0)
+                  }
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+
+        // Release every outgoing link leaving node `u` using freshly updated `up_q`
+        let up_q = if node_kind[u] == TankNode && !is_trace_src {
+          tank_out_q[u]
         } else {
-          // Zero-length pump or valve: immediate transport from upstream to downstream
-          in_vol[down] += v_move
-          in_mass[down] += v_move * up_q
+          node_q[u]
+        }
+        for k in out_links[u] {
+          let v_move = link_abs_q[k] * dt_s
+          let down = link_down[k]
+          let dir = link_dir[k]
+          out_vol[u] += v_move
+          if k < n_pipes {
+            let segs = segments[k]
+            if dir != seg_flow_dir[k] {
+              segs.rev_in_place()
+              seg_flow_dir[k] = dir
+            }
+            let mut rem = v_move
+            let mut released_mass = 0.0
+            let mut consumed_idx = 0
+            while rem > 1.0e-12 && consumed_idx < segs.length() {
+              let p = segs[consumed_idx]
+              if p.vol_ft3 <= rem + 1.0e-12 {
+                released_mass += p.vol_ft3 * p.quality
+                rem -= p.vol_ft3
+                p.vol_ft3 = 0.0
+                consumed_idx += 1
+              } else {
+                released_mass += rem * p.quality
+                p.vol_ft3 -= rem
+                rem = 0.0
+              }
+            }
+            if consumed_idx > 0 {
+              let kept : Array[Parcel] = []
+              for idx in consumed_idx..<segs.length() {
+                if segs[idx].vol_ft3 > 1.0e-12 {
+                  kept.push(segs[idx])
+                }
+              }
+              segments[k] = kept
+            }
+            if rem > 1.0e-12 {
+              // Water traversing the entire short pipe in one substep spends residence time V_pipe / |Q|
+              let res_frac = (pipe_vol_ft3[k] / v_move).min(1.0)
+              let direct_q = match mode {
+                Age => up_q + dt_hr * res_frac
+                Chemical(_) =>
+                  advance_chemical(
+                    up_q,
+                    dt_day * res_frac,
+                    pipe_kb[k],
+                    opts.bulk_reaction_order,
+                    pipe_kw_eff[k],
+                    opts.wall_reaction_order,
+                    pipe_kf_eff[k],
+                    opts.limiting_potential,
+                  )
+                _ => up_q
+              }
+              released_mass += rem * direct_q
+            }
+            in_vol[down] += v_move
+            in_mass[down] += released_mass
+
+            // Push newly entered upstream parcel into pipe segment tail
+            let v_add = v_move.min(pipe_vol_ft3[k])
+            let cur_segs = segments[k]
+            push_parcel_coalesced(cur_segs, v_add, up_q, merge_tol)
+            let mut tot = 0.0
+            for p in cur_segs {
+              tot += p.vol_ft3
+            }
+            if tot > 1.0e-12 &&
+              (tot - pipe_vol_ft3[k]).abs() > 1.0e-9 * pipe_vol_ft3[k] {
+              let scale = pipe_vol_ft3[k] / tot
+              for p in cur_segs {
+                p.vol_ft3 *= scale
+              }
+            }
+          } else {
+            // Zero-length pump or valve: instantaneous transport from upstream to downstream
+            in_vol[down] += v_move
+            in_mass[down] += v_move * up_q
+          }
         }
       }
 
-      // 3. Mix inflows at junctions & tanks (all 4 tank models) + apply [SOURCES]
+      // 3. Mix inflows into all storage tanks (all 4 [MIXING] models) + apply tank [SOURCES]
       for i in 0..<n_nodes {
+        if node_kind[i] != TankNode {
+          continue
+        }
         match mode {
           Trace(src) =>
             if node_ids[i] == src {
@@ -990,256 +1109,141 @@ pub fn Network::solve_water_quality(
             }
           _ => ()
         }
-        match node_kind[i] {
-          ReservoirNode => () // already updated from base + [SOURCES]
-          JunctionNode => {
-            // Handle negative demand (external inflow into junction) with optional CONCEN source
-            let ext_in_vol = if node_dem_cfs[i] < -1.0e-12 {
-              -node_dem_cfs[i] * dt_s
-            } else {
-              0.0
-            }
-            let mut tot_in_v = in_vol[i]
-            let mut tot_in_m = in_mass[i]
-            if ext_in_vol > 1.0e-12 {
-              let ext_q = match (mode, source_by_node.get(i)) {
-                (Chemical(_), Some(src)) =>
-                  if src.source_type == Concen {
-                    src.strength * source_pat_mult(src.pattern_id, t)
-                  } else {
-                    0.0
-                  }
-                _ => 0.0
-              }
-              tot_in_v += ext_in_vol
-              tot_in_m += ext_in_vol * ext_q
-            }
-            if tot_in_v > 1.0e-12 {
-              node_q[i] = tot_in_m / tot_in_v
-            } else {
-              match mode {
-                Age => node_q[i] += dt_hr
-                Chemical(_) =>
-                  node_q[i] = advance_chemical(
-                    node_q[i],
-                    dt_day,
-                    opts.global_bulk_coeff,
-                    opts.bulk_reaction_order,
-                    0.0,
-                    1.0,
-                    0.0,
-                    opts.limiting_potential,
-                  )
-                Trace(_) | None => ()
-              }
-            }
-            // Apply booster sources (MASS, FLOWPACED, SETPOINT, or zero-inflow CONCEN)
-            match (mode, source_by_node.get(i)) {
-              (Chemical(_), Some(src)) => {
-                let sval = src.strength * source_pat_mult(src.pattern_id, t)
-                match src.source_type {
-                  Concen =>
-                    if tot_in_v <= 1.0e-12 && ext_in_vol <= 1.0e-12 {
-                      node_q[i] = sval
-                    }
-                  FlowPaced => node_q[i] = (node_q[i] + sval).max(0.0)
-                  Setpoint => node_q[i] = node_q[i].max(sval)
-                  Mass => {
-                    let dem_out = if node_dem_cfs[i] > 0.0 {
-                      node_dem_cfs[i] * dt_s
-                    } else {
-                      0.0
-                    }
-                    let flow_vol = (out_vol[i] + dem_out).max(tot_in_v)
-                    if flow_vol > 1.0e-12 {
-                      let mass_added = sval * (dt_s / 60.0)
-                      node_q[i] = (node_q[i] +
-                      mass_added / (flow_vol * LITERS_PER_FT3)).max(0.0)
-                    }
-                  }
-                }
-              }
-              _ => ()
-            }
-          }
-          TankNode => {
-            let v_min = tank_min_vol_ft3[i]
-            let v_max = tank_max_vol_ft3[i]
-            let ovf = tank_overflow[i]
-            let c_in = if in_vol[i] > 1.0e-12 {
-              in_mass[i] / in_vol[i]
-            } else {
-              node_q[i]
-            }
-            match tank_state[i] {
-              StateMixed(cur_vol) => {
-                let denom = cur_vol + in_vol[i]
-                if denom > 1.0e-12 {
-                  node_q[i] = (cur_vol * node_q[i] + in_mass[i]) / denom
-                }
-                let mut next_vol = (cur_vol + in_vol[i] - out_vol[i]).max(v_min)
-                if ovf && next_vol > v_max {
-                  next_vol = v_max
-                }
-                tank_state[i] = StateMixed(next_vol)
-              }
-              StateTwoComp(v1_max, v1_0, c1_0, v2_0, c2_0) => {
-                let mut v1 = v1_0
-                let mut c1 = c1_0
-                let mut v2 = v2_0
-                let mut c2 = c2_0
-                let dv = in_vol[i] - out_vol[i]
-                if dv >= 0.0 {
-                  // Filling: incoming water mixes into compartment 1; overflow above v1_max enters compartment 2
-                  if v1 + in_vol[i] > 1.0e-12 {
-                    c1 = (v1 * c1 + in_mass[i]) / (v1 + in_vol[i])
-                  }
-                  let v1_after = v1 + dv
-                  if v1_after > v1_max {
-                    let v_xfer = v1_after - v1_max
-                    if v2 + v_xfer > 1.0e-12 {
-                      c2 = (v2 * c2 + v_xfer * c1) / (v2 + v_xfer)
-                    }
-                    v2 += v_xfer
-                    v1 = v1_max
-                  } else {
-                    v1 = v1_after.max(0.0)
-                  }
-                } else {
-                  // Emptying: water leaves compartment 1 and compartment 2 replenishes compartment 1
-                  let net_out = -dv
-                  let v_from_2 = v2.min(net_out)
-                  let rem_v1 = (v1 - out_vol[i]).max(0.0)
-                  let denom = rem_v1 + in_vol[i] + v_from_2
-                  if denom > 1.0e-12 {
-                    c1 = (rem_v1 * c1 + in_mass[i] + v_from_2 * c2) / denom
-                  } else {
-                    c1 = c2
-                  }
-                  v1 = (v1 - net_out + v_from_2).max(0.0)
-                  v2 = (v2 - v_from_2).max(0.0)
-                }
-                if v1 + v2 < v_min {
-                  v1 = (v_min - v2).max(0.0)
-                }
-                if ovf && v1 + v2 > v_max {
-                  v2 = (v_max - v1).max(0.0)
-                }
-                tank_state[i] = StateTwoComp(v1_max, v1, c1, v2, c2)
-                node_q[i] = c1
-              }
-              StateFifo(segs) => {
-                // First pop outflow from front (oldest), then push inflow to back (newest)
-                let kept = pop_front_parcels(segs, out_vol[i], v_min)
-                if in_vol[i] > 1.0e-12 {
-                  push_parcel_coalesced(kept, in_vol[i], c_in, merge_tol)
-                }
-                let final_segs = if ovf {
-                  let mut tot = 0.0
-                  for p in kept {
-                    tot += p.vol_ft3
-                  }
-                  if tot > v_max + 1.0e-9 {
-                    pop_front_parcels(kept, tot - v_max, v_min)
-                  } else {
-                    kept
-                  }
-                } else {
-                  kept
-                }
-                tank_state[i] = StateFifo(final_segs)
-                node_q[i] = final_segs[0].quality
-              }
-              StateLifo(segs) => {
-                // First pop outflow from back/top (newest), then push inflow onto back/top
-                let kept = pop_back_parcels(segs, out_vol[i], v_min)
-                if in_vol[i] > 1.0e-12 {
-                  push_parcel_coalesced(kept, in_vol[i], c_in, merge_tol)
-                }
-                let final_segs = if ovf {
-                  let mut tot = 0.0
-                  for p in kept {
-                    tot += p.vol_ft3
-                  }
-                  if tot > v_max + 1.0e-9 {
-                    pop_back_parcels(kept, tot - v_max, v_min)
-                  } else {
-                    kept
-                  }
-                } else {
-                  kept
-                }
-                tank_state[i] = StateLifo(final_segs)
-                node_q[i] = final_segs[final_segs.length() - 1].quality
-              }
-            }
-            // Apply optional [SOURCES] booster on TankNode in Chemical mode
-            match (mode, source_by_node.get(i)) {
-              (Chemical(_), Some(src)) => {
-                let sval = src.strength * source_pat_mult(src.pattern_id, t)
-                let boosted = match src.source_type {
-                  Concen => sval
-                  FlowPaced => (node_q[i] + sval).max(0.0)
-                  Setpoint => node_q[i].max(sval)
-                  Mass => {
-                    let v_ref = match tank_state[i] {
-                      StateMixed(v) => v
-                      StateTwoComp(_, v1, _, _, _) => v1.max(1.0e-3)
-                      _ => out_vol[i].max(in_vol[i]).max(1.0e-3)
-                    }
-                    (node_q[i] + sval * (dt_s / 60.0) / (v_ref * LITERS_PER_FT3)).max(
-                      0.0,
-                    )
-                  }
-                }
-                node_q[i] = boosted
-                match tank_state[i] {
-                  StateTwoComp(v1_max, v1, _, v2, c2) =>
-                    tank_state[i] = StateTwoComp(v1_max, v1, boosted, v2, c2)
-                  StateFifo(segs) => segs[0].quality = boosted
-                  StateLifo(segs) => segs[segs.length() - 1].quality = boosted
-                  StateMixed(_) => ()
-                }
-              }
-              _ => ()
-            }
-          }
-        }
-      }
-
-      // 4. Push newly entered upstream volumes into pipe segment tails
-      for k in 0..<n_pipes {
-        let lr = cur_snap.links[k]
-        if lr.status == Closed {
-          continue
-        }
-        let q_cfs = flow_to_cfs(lr.flow, units)
-        if q_cfs.abs() < 1.0e-7 {
-          continue
-        }
-        let u = node_idx[lr.node1]
-        let v = node_idx[lr.node2]
-        let up = if q_cfs >= 0.0 { u } else { v }
-        let v_add = (q_cfs.abs() * dt_s).min(pipe_vol_ft3[k])
-        // For tank upstream nodes, use the exact withdrawn parcel average quality for this substep;
-        // for junctions/reservoirs, use the freshly mixed nodal quality.
-        let q_in = if node_kind[up] == TankNode {
-          tank_out_q[up]
+        let v_min = tank_min_vol_ft3[i]
+        let v_max = tank_max_vol_ft3[i]
+        let ovf = tank_overflow[i]
+        let c_in = if in_vol[i] > 1.0e-12 {
+          in_mass[i] / in_vol[i]
         } else {
-          node_q[up]
+          node_q[i]
         }
-        let segs = segments[k]
-        push_parcel_coalesced(segs, v_add, q_in, merge_tol)
-        let mut tot = 0.0
-        for p in segs {
-          tot += p.vol_ft3
-        }
-        if tot > 1.0e-12 &&
-          (tot - pipe_vol_ft3[k]).abs() > 1.0e-9 * pipe_vol_ft3[k] {
-          let scale = pipe_vol_ft3[k] / tot
-          for p in segs {
-            p.vol_ft3 *= scale
+        match tank_state[i] {
+          StateMixed(cur_vol) => {
+            let denom = cur_vol + in_vol[i]
+            if denom > 1.0e-12 {
+              node_q[i] = (cur_vol * node_q[i] + in_mass[i]) / denom
+            }
+            let mut next_vol = (cur_vol + in_vol[i] - out_vol[i]).max(v_min)
+            if ovf && next_vol > v_max {
+              next_vol = v_max
+            }
+            tank_state[i] = StateMixed(next_vol)
           }
+          StateTwoComp(v1_max, v1_0, c1_0, v2_0, c2_0) => {
+            let mut v1 = v1_0
+            let mut c1 = c1_0
+            let mut v2 = v2_0
+            let mut c2 = c2_0
+            let dv = in_vol[i] - out_vol[i]
+            if dv >= 0.0 {
+              if v1 + in_vol[i] > 1.0e-12 {
+                c1 = (v1 * c1 + in_mass[i]) / (v1 + in_vol[i])
+              }
+              let v1_after = v1 + dv
+              if v1_after > v1_max {
+                let v_xfer = v1_after - v1_max
+                if v2 + v_xfer > 1.0e-12 {
+                  c2 = (v2 * c2 + v_xfer * c1) / (v2 + v_xfer)
+                }
+                v2 += v_xfer
+                v1 = v1_max
+              } else {
+                v1 = v1_after.max(0.0)
+              }
+            } else {
+              let net_out = -dv
+              let v_from_2 = v2.min(net_out)
+              let rem_v1 = (v1 - out_vol[i]).max(0.0)
+              let denom = rem_v1 + in_vol[i] + v_from_2
+              if denom > 1.0e-12 {
+                c1 = (rem_v1 * c1 + in_mass[i] + v_from_2 * c2) / denom
+              } else {
+                c1 = c2
+              }
+              v1 = (v1 - net_out + v_from_2).max(0.0)
+              v2 = (v2 - v_from_2).max(0.0)
+            }
+            if v1 + v2 < v_min {
+              v1 = (v_min - v2).max(0.0)
+            }
+            if ovf && v1 + v2 > v_max {
+              v2 = (v_max - v1).max(0.0)
+            }
+            tank_state[i] = StateTwoComp(v1_max, v1, c1, v2, c2)
+            node_q[i] = c1
+          }
+          StateFifo(segs) => {
+            let kept = pop_front_parcels(segs, out_vol[i], v_min)
+            if in_vol[i] > 1.0e-12 {
+              push_parcel_coalesced(kept, in_vol[i], c_in, merge_tol)
+            }
+            let final_segs = if ovf {
+              let mut tot = 0.0
+              for p in kept {
+                tot += p.vol_ft3
+              }
+              if tot > v_max + 1.0e-9 {
+                pop_front_parcels(kept, tot - v_max, v_min)
+              } else {
+                kept
+              }
+            } else {
+              kept
+            }
+            tank_state[i] = StateFifo(final_segs)
+            node_q[i] = final_segs[0].quality
+          }
+          StateLifo(segs) => {
+            let kept = pop_back_parcels(segs, out_vol[i], v_min)
+            if in_vol[i] > 1.0e-12 {
+              push_parcel_coalesced(kept, in_vol[i], c_in, merge_tol)
+            }
+            let final_segs = if ovf {
+              let mut tot = 0.0
+              for p in kept {
+                tot += p.vol_ft3
+              }
+              if tot > v_max + 1.0e-9 {
+                pop_back_parcels(kept, tot - v_max, v_min)
+              } else {
+                kept
+              }
+            } else {
+              kept
+            }
+            tank_state[i] = StateLifo(final_segs)
+            node_q[i] = final_segs[final_segs.length() - 1].quality
+          }
+        }
+        // Apply optional [SOURCES] booster on TankNode in Chemical mode
+        match (mode, source_by_node.get(i)) {
+          (Chemical(_), Some(src)) => {
+            let sval = src.strength * source_pat_mult(src.pattern_id, t)
+            let boosted = match src.source_type {
+              Concen => sval
+              FlowPaced => (node_q[i] + sval).max(0.0)
+              Setpoint => node_q[i].max(sval)
+              Mass => {
+                let v_ref = match tank_state[i] {
+                  StateMixed(v) => v
+                  StateTwoComp(_, v1, _, _, _) => v1.max(1.0e-3)
+                  _ => out_vol[i].max(in_vol[i]).max(1.0e-3)
+                }
+                (node_q[i] + sval * (dt_s / 60.0) / (v_ref * LITERS_PER_FT3)).max(
+                  0.0,
+                )
+              }
+            }
+            node_q[i] = boosted
+            match tank_state[i] {
+              StateTwoComp(v1_max, v1, _, v2, c2) =>
+                tank_state[i] = StateTwoComp(v1_max, v1, boosted, v2, c2)
+              StateFifo(segs) => segs[0].quality = boosted
+              StateLifo(segs) => segs[segs.length() - 1].quality = boosted
+              StateMixed(_) => ()
+            }
+          }
+          _ => ()
         }
       }
 
