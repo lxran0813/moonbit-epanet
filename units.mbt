@@ -301,7 +301,7 @@ pub fn SourceType::to_inp_name(self : SourceType) -> String {
 pub fn TimeStatistic::to_inp_name(self : TimeStatistic) -> String {
   match self {
     StatNone => "NONE"
-    StatAverage => "AVERAGE"
+    StatAverage => "AVERAGED"
     StatMinimum => "MINIMUM"
     StatMaximum => "MAXIMUM"
     StatRange => "RANGE"

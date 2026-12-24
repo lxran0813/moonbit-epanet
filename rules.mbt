@@ -220,7 +220,12 @@ fn format_rule_clause(cl : RuleClause, is_first : Bool) -> String {
   let val_str = match cl.value {
     NumVal(v) => v.to_string()
     StatusVal(st) => st.to_inp_name()
-    TimeVal(sec) => format_hms(sec)
+    TimeVal(sec) =>
+      if cl.attr == AttrClockTime {
+        format_clocktime_ampm(sec)
+      } else {
+        format_hms(sec)
+      }
   }
   kw +
   target +

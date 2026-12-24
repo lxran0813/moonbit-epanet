@@ -822,7 +822,93 @@ pub fn Network::solve_with_overrides(
       }
     }
 
-    // Check status transitions for check valves, pumps, PRV/PSV/FCV valves, and virtual PDA links
+    // Compute preliminary convergence metrics before status-check cadence decision
+    let mut sum_dq = 0.0
+    let mut sum_q = 0.0
+    let mut max_dh_iter = 0.0
+    let mut max_dq_iter = 0.0
+    for k in 0..<n_links {
+      let dq_k = (new_flows[k] - flows[k]).abs()
+      sum_dq += dq_k
+      sum_q += new_flows[k].abs()
+      if dq_k > max_dq_iter {
+        max_dq_iter = dq_k
+      }
+    }
+    if is_pda {
+      for i in 0..<nj {
+        if nodes[i].demand_cfs > 0.0 {
+          sum_dq += (new_pda_q[i] - pda_q[i]).abs()
+          sum_q += new_pda_q[i].abs()
+        }
+      }
+    }
+    for i in 0..<nj {
+      let dh_i = (new_heads[i] - heads[i]).abs()
+      if dh_i > max_dh_iter {
+        max_dh_iter = dh_i
+      }
+    }
+    rel_flow_change = if sum_q > 1.0e-12 { sum_dq / sum_q } else { sum_dq }
+
+    // Helper: check whether `start_node` retains a head/PDA/emitter reference without crossing `skip_k`.
+    // Prevents activating or closing a PRV/PSV/FCV when doing so would isolate a DDA subnetwork
+    // into a floating singular component (matching EPANET 2.2 valve behavior).
+    let node_has_head_ref_without = fn(
+      start_node : Int32,
+      skip_k : Int32,
+    ) -> Bool {
+      if is_pda {
+        return true
+      }
+      let seen = Array::make(n_tot, false)
+      let q_bfs : Array[Int32] = [start_node]
+      seen[start_node] = true
+      let mut qh = 0
+      while qh < q_bfs.length() {
+        let cur = q_bfs[qh]
+        qh += 1
+        if cur >= nj || nodes[cur].emitter_internal > 0.0 {
+          return true
+        }
+        for m in 0..<n_links {
+          if m == skip_k || statuses[m] == Closed {
+            continue
+          }
+          let lm = links[m]
+          if lm.kind == ValveLink && statuses[m] == Active {
+            match lm.valve_type {
+              Some(PRV) => {
+                if cur == lm.v {
+                  return true
+                }
+                continue
+              }
+              Some(PSV) => {
+                if cur == lm.u {
+                  return true
+                }
+                continue
+              }
+              Some(FCV) => continue
+              _ => ()
+            }
+          }
+          if lm.u == cur && !seen[lm.v] {
+            seen[lm.v] = true
+            q_bfs.push(lm.v)
+          } else if lm.v == cur && !seen[lm.u] {
+            seen[lm.u] = true
+            q_bfs.push(lm.u)
+          }
+        }
+      }
+      false
+    }
+
+    // Check status transitions for virtual PDA links (always) and check valves/pumps/PRV/PSV/FCV
+    // following EPANET 2.2 [OPTIONS] CHECKFREQ and MAXCHECK cadence (plus mandatory final check
+    // whenever convergence tolerances are met so no solution converges with an invalid link status).
     let mut status_changed = false
     let pda_switched = Array::make(nj, false)
     if is_pda {
@@ -878,194 +964,174 @@ pub fn Network::solve_with_overrides(
         }
       }
     }
+    let flow_change_prelim_ok = if flow_change_limit_cfs > 0.0 {
+      max_dq_iter <= flow_change_limit_cfs
+    } else {
+      true
+    }
+    let prelim_converged = rel_flow_change <= opts.accuracy &&
+      max_dh_iter <= head_error_limit_ft &&
+      flow_change_prelim_ok
+    let do_link_status_check = iter == 1 ||
+      (iter <= opts.max_check && iter % opts.check_freq == 0) ||
+      prelim_converged
     let mut cv_closed_this_iter = false
-    for k in 0..<n_links {
-      if fixed_closed[k] || fixed_open[k] {
-        continue
-      }
-      let lk = links[k]
-      let hu = new_heads[lk.u]
-      let hv = new_heads[lk.v]
-      let qn = new_flows[k]
-      match lk.kind {
-        PipeLink =>
-          if lk.has_check_valve {
-            if statuses[k] == Open &&
-              (qn < -1.0e-7 || (qn.abs() < 1.0e-7 && hu < hv - 1.0e-6)) {
-              statuses[k] = Closed
-              new_flows[k] = 0.0
-              cv_closed_this_iter = true
-              status_changed = true
-            } else if statuses[k] == Closed && hu > hv + 1.0e-5 {
-              statuses[k] = Open
-              status_changed = true
-            }
-          }
-        PumpLink =>
-          match lk.pump_curve {
-            Some(pc) => {
-              let h_shut = pump_shutoff_head_ft(pc, lk.pump_speed)
+    if do_link_status_check {
+      for k in 0..<n_links {
+        if fixed_closed[k] || fixed_open[k] {
+          continue
+        }
+        let lk = links[k]
+        let hu = new_heads[lk.u]
+        let hv = new_heads[lk.v]
+        let qn = new_flows[k]
+        match lk.kind {
+          PipeLink =>
+            if lk.has_check_valve {
               if statuses[k] == Open &&
-                (qn < -1.0e-7 || hv - hu > h_shut + 1.0e-4) {
+                (qn < -1.0e-7 || (qn.abs() < 1.0e-7 && hu < hv - 1.0e-6)) {
                 statuses[k] = Closed
                 new_flows[k] = 0.0
+                cv_closed_this_iter = true
                 status_changed = true
-              } else if statuses[k] == Closed && hv - hu < h_shut - 1.0e-4 {
+              } else if statuses[k] == Closed && hu > hv + 1.0e-5 {
                 statuses[k] = Open
-                new_flows[k] = 1.0e-2
                 status_changed = true
               }
             }
-            None => ()
-          }
-        ValveLink =>
-          match lk.valve_type {
-            Some(PRV) => {
-              let hset = lk.valve_setting_internal
-              let h_min = eval_minor_loss_valve(
-                  qn.max(0.0),
-                  lk.diam_ft,
-                  lk.minor_loss,
-                ).headloss_ft
-              if statuses[k] == Active {
-                if !cv_closed_this_iter && qn < -1.0e-7 {
+          PumpLink =>
+            match lk.pump_curve {
+              Some(pc) => {
+                let h_shut = pump_shutoff_head_ft(pc, lk.pump_speed)
+                if statuses[k] == Open &&
+                  (qn < -1.0e-7 || hv - hu > h_shut + 1.0e-4) {
                   statuses[k] = Closed
                   new_flows[k] = 0.0
                   status_changed = true
-                } else if hu < hset + h_min - 1.0e-6 {
+                } else if statuses[k] == Closed && hv - hu < h_shut - 1.0e-4 {
                   statuses[k] = Open
-                  status_changed = true
-                }
-              } else if statuses[k] == Open {
-                if !cv_closed_this_iter && qn < -1.0e-7 {
-                  statuses[k] = Closed
-                  new_flows[k] = 0.0
-                  status_changed = true
-                } else if hv > hset + 1.0e-5 {
-                  statuses[k] = Active
-                  status_changed = true
-                }
-              } else if statuses[k] == Closed {
-                if hu > hv + 1.0e-5 && hv < hset - 1.0e-5 {
-                  statuses[k] = if hu >= hset { Active } else { Open }
+                  new_flows[k] = 1.0e-2
                   status_changed = true
                 }
               }
+              None => ()
             }
-            Some(PSV) => {
-              let hset = lk.valve_setting_internal
-              let h_min = eval_minor_loss_valve(
-                  qn.max(0.0),
-                  lk.diam_ft,
-                  lk.minor_loss,
-                ).headloss_ft
-              if statuses[k] == Active {
-                if !cv_closed_this_iter && qn < -1.0e-7 {
-                  statuses[k] = Closed
-                  new_flows[k] = 0.0
-                  status_changed = true
-                } else if hv > hset - h_min + 1.0e-6 {
-                  statuses[k] = Open
-                  status_changed = true
-                }
-              } else if statuses[k] == Open {
-                if !cv_closed_this_iter && qn < -1.0e-7 {
-                  statuses[k] = Closed
-                  new_flows[k] = 0.0
-                  status_changed = true
-                } else if hu < hset - 1.0e-5 {
-                  // Only activate PSV if downstream side retains a head/PDA/emitter reference
-                  // without crossing this PSV (otherwise DDA downstream demand uniquely fixes flow
-                  // and the valve must remain OPEN, matching EPANET 2.2).
-                  let mut can_act = is_pda
-                  if !can_act {
-                    let seen = Array::make(n_tot, false)
-                    let q_bfs : Array[Int32] = [lk.v]
-                    seen[lk.v] = true
-                    let mut qh = 0
-                    while qh < q_bfs.length() {
-                      let cur = q_bfs[qh]
-                      qh += 1
-                      if cur >= nj || nodes[cur].emitter_internal > 0.0 {
-                        can_act = true
-                        break
-                      }
-                      for m in 0..<n_links {
-                        if m == k || statuses[m] == Closed {
-                          continue
-                        }
-                        let lm = links[m]
-                        if lm.u == cur && !seen[lm.v] {
-                          seen[lm.v] = true
-                          q_bfs.push(lm.v)
-                        } else if lm.v == cur && !seen[lm.u] {
-                          seen[lm.u] = true
-                          q_bfs.push(lm.u)
-                        }
-                      }
-                    }
+          ValveLink =>
+            match lk.valve_type {
+              Some(PRV) => {
+                let hset = lk.valve_setting_internal
+                let h_min = eval_minor_loss_valve(
+                    qn.max(0.0),
+                    lk.diam_ft,
+                    lk.minor_loss,
+                  ).headloss_ft
+                if statuses[k] == Active {
+                  if !cv_closed_this_iter &&
+                    qn < -1.0e-7 &&
+                    node_has_head_ref_without(lk.u, k) &&
+                    node_has_head_ref_without(lk.v, k) {
+                    statuses[k] = Closed
+                    new_flows[k] = 0.0
+                    status_changed = true
+                  } else if hu < hset + h_min - 1.0e-6 {
+                    statuses[k] = Open
+                    status_changed = true
                   }
-                  if can_act {
+                } else if statuses[k] == Open {
+                  if !cv_closed_this_iter &&
+                    qn < -1.0e-7 &&
+                    node_has_head_ref_without(lk.u, k) &&
+                    node_has_head_ref_without(lk.v, k) {
+                    statuses[k] = Closed
+                    new_flows[k] = 0.0
+                    status_changed = true
+                  } else if hv > hset + 1.0e-5 &&
+                    node_has_head_ref_without(lk.u, k) {
                     statuses[k] = Active
                     status_changed = true
                   }
-                }
-              } else if statuses[k] == Closed {
-                if hu > hset + 1.0e-5 && hu > hv + 1.0e-5 {
-                  statuses[k] = Active
-                  status_changed = true
-                }
-              }
-            }
-            Some(FCV) => {
-              let qset = lk.valve_setting_internal
-              let h_min = eval_minor_loss_valve(qset, lk.diam_ft, lk.minor_loss).headloss_ft
-              if statuses[k] == Active {
-                if hu - hv < h_min - 1.0e-5 {
-                  statuses[k] = Open
-                  status_changed = true
-                }
-              } else if statuses[k] == Open {
-                if qn > qset + 1.0e-7 {
-                  statuses[k] = Active
-                  new_flows[k] = qset
-                  status_changed = true
+                } else if statuses[k] == Closed {
+                  if hu > hv + 1.0e-5 && hv < hset - 1.0e-5 {
+                    statuses[k] = if hu >= hset &&
+                      node_has_head_ref_without(lk.u, k) {
+                      Active
+                    } else {
+                      Open
+                    }
+                    status_changed = true
+                  }
                 }
               }
+              Some(PSV) => {
+                let hset = lk.valve_setting_internal
+                let h_min = eval_minor_loss_valve(
+                    qn.max(0.0),
+                    lk.diam_ft,
+                    lk.minor_loss,
+                  ).headloss_ft
+                if statuses[k] == Active {
+                  if !cv_closed_this_iter &&
+                    qn < -1.0e-7 &&
+                    node_has_head_ref_without(lk.u, k) &&
+                    node_has_head_ref_without(lk.v, k) {
+                    statuses[k] = Closed
+                    new_flows[k] = 0.0
+                    status_changed = true
+                  } else if hv > hset - h_min + 1.0e-6 {
+                    statuses[k] = Open
+                    status_changed = true
+                  }
+                } else if statuses[k] == Open {
+                  if !cv_closed_this_iter &&
+                    qn < -1.0e-7 &&
+                    node_has_head_ref_without(lk.u, k) &&
+                    node_has_head_ref_without(lk.v, k) {
+                    statuses[k] = Closed
+                    new_flows[k] = 0.0
+                    status_changed = true
+                  } else if hu < hset - 1.0e-5 &&
+                    node_has_head_ref_without(lk.v, k) {
+                    statuses[k] = Active
+                    status_changed = true
+                  }
+                } else if statuses[k] == Closed {
+                  if hu > hset + 1.0e-5 && hu > hv + 1.0e-5 {
+                    statuses[k] = if node_has_head_ref_without(lk.v, k) {
+                      Active
+                    } else {
+                      Open
+                    }
+                    status_changed = true
+                  }
+                }
+              }
+              Some(FCV) => {
+                let qset = lk.valve_setting_internal
+                let h_min = eval_minor_loss_valve(
+                    qset,
+                    lk.diam_ft,
+                    lk.minor_loss,
+                  ).headloss_ft
+                if statuses[k] == Active {
+                  if hu - hv < h_min - 1.0e-5 {
+                    statuses[k] = Open
+                    status_changed = true
+                  }
+                } else if statuses[k] == Open {
+                  if qn > qset + 1.0e-7 &&
+                    node_has_head_ref_without(lk.u, k) &&
+                    node_has_head_ref_without(lk.v, k) {
+                    statuses[k] = Active
+                    new_flows[k] = qset
+                    status_changed = true
+                  }
+                }
+              }
+              _ => ()
             }
-            _ => ()
-          }
-      }
-    }
-
-    // Compute convergence metric: sum(|dQ|) / sum(|Q|), max head change, and max link flow change
-    let mut sum_dq = 0.0
-    let mut sum_q = 0.0
-    let mut max_dh_iter = 0.0
-    let mut max_dq_iter = 0.0
-    for k in 0..<n_links {
-      let dq_k = (new_flows[k] - flows[k]).abs()
-      sum_dq += dq_k
-      sum_q += new_flows[k].abs()
-      if dq_k > max_dq_iter {
-        max_dq_iter = dq_k
-      }
-    }
-    if is_pda {
-      for i in 0..<nj {
-        if nodes[i].demand_cfs > 0.0 {
-          sum_dq += (new_pda_q[i] - pda_q[i]).abs()
-          sum_q += new_pda_q[i].abs()
         }
       }
     }
-    for i in 0..<nj {
-      let dh_i = (new_heads[i] - heads[i]).abs()
-      if dh_i > max_dh_iter {
-        max_dh_iter = dh_i
-      }
-    }
-    rel_flow_change = if sum_q > 1.0e-12 { sum_dq / sum_q } else { sum_dq }
     if status_changed {
       perm_dirty = true
     }

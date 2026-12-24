@@ -442,17 +442,21 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
               "pump " + p.id + " references unknown efficiency curve: " + cid,
             ),
           )
-        Some(c) =>
+        Some(c) => {
+          let mut has_pos_eff = false
           for k in 0..<c.points.length() {
-            if c.points[k].y <= 0.0 ||
+            if c.points[k].y < 0.0 ||
               c.points[k].y > 100.0 ||
               !c.points[k].y.is_finite() {
               return Err(
                 ValidationError(
                   "INVALID_EFFICIENCY_CURVE",
-                  "pump efficiency curve values must be in (0, 100]: " + cid,
+                  "pump efficiency curve values must be in [0, 100]: " + cid,
                 ),
               )
+            }
+            if c.points[k].y > 0.0 {
+              has_pos_eff = true
             }
             if k > 0 && c.points[k].x <= c.points[k - 1].x {
               return Err(
@@ -463,6 +467,16 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
               )
             }
           }
+          if !has_pos_eff {
+            return Err(
+              ValidationError(
+                "INVALID_EFFICIENCY_CURVE",
+                "pump efficiency curve must contain at least one positive value: " +
+                cid,
+              ),
+            )
+          }
+        }
       }
     }
     link_ids[p.id] = PumpLink

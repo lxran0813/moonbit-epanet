@@ -1,7 +1,8 @@
 ///|
-/// Run all seven built-in hydraulic benchmarks (Two-Loop, Hanoi 32-node, Multi-Zone PRV
-/// Darcy-Weisbach, Three-Reservoir Analytical, Wagner PDA + GPV, US EPA Net1 24h EPS +
-/// Chlorine + Water Age, and Compound [RULES] + Non-Cylindrical Tank + TOU Tariff EPS)
+/// Run the built-in EPANET 2.2 benchmark suite (Two-Loop, Hanoi 32-node, Multi-Zone PRV
+/// Darcy-Weisbach, Three-Reservoir Analytical, Wagner PDA + GPV, 101-node Sparse MD LU Grid,
+/// US EPA Net1 24h EPS + Chlorine + Water Age, Compound [RULES] + Non-Cylindrical Tank + TOU
+/// Tariff EPS, All-4 Tank Mixing Models, and Multi-Zone All-Feature EPS + Quality)
 /// and print audited JSON summaries.
 fn main {
   let names = [
@@ -55,4 +56,18 @@ fn main {
     "quality_final": ToJson::to_json(tm_q.final_node_values),
   }
   println(tm_out.stringify())
+
+  // Multi-Zone All-Feature EPS + Water Quality + STATISTIC AVERAGED
+  let mz = @epanet.load_benchmark("multi_zone").unwrap()
+  let mz_eps = mz.solve_eps().unwrap()
+  let mz_q = mz.solve_water_quality(mz_eps).unwrap()
+  let mz_stat = @epanet.compute_eps_statistics(mz_eps, mz.options.statistic).unwrap()
+  let mz_out : Json = {
+    "benchmark": ToJson::to_json("multi_zone_12h_eps"),
+    "summary": ToJson::to_json(mz_eps.summary),
+    "statistic_nodes": ToJson::to_json(mz_stat.nodes.length()),
+    "chlorine_min_mg_l": ToJson::to_json(mz_q.min_node_value),
+    "chlorine_max_mg_l": ToJson::to_json(mz_q.max_node_value),
+  }
+  println(mz_out.stringify())
 }

@@ -18,6 +18,27 @@ fn format_hms(total_sec : Int32) -> String {
 }
 
 ///|
+fn format_clocktime_ampm(total_sec : Int32) -> String {
+  let s = (total_sec % 86400 + 86400) % 86400
+  let h24 = s / 3600
+  let mins = s % 3600 / 60
+  let secs = s % 60
+  let ampm = if h24 < 12 { "AM" } else { "PM" }
+  let h12 = if h24 % 12 == 0 { 12 } else { h24 % 12 }
+  let m_str = if mins < 10 { "0" + mins.to_string() } else { mins.to_string() }
+  if secs == 0 {
+    h12.to_string() + ":" + m_str + " " + ampm
+  } else {
+    let s_str = if secs < 10 {
+      "0" + secs.to_string()
+    } else {
+      secs.to_string()
+    }
+    h12.to_string() + ":" + m_str + ":" + s_str + " " + ampm
+  }
+}
+
+///|
 /// Serialize a `Network` back into canonical EPANET 2.2 `.inp` text format.
 pub fn Network::to_inp(self : Network) -> String {
   let sb = StringBuilder()
@@ -229,7 +250,7 @@ pub fn Network::to_inp(self : Network) -> String {
           sb.write_string(" IF NODE " + nid + " BELOW " + th.to_string() + "\n")
         AtTime(t) => sb.write_string(" AT TIME " + format_hms(t) + "\n")
         AtClockTime(t) =>
-          sb.write_string(" AT CLOCKTIME " + format_hms(t) + "\n")
+          sb.write_string(" AT CLOCKTIME " + format_clocktime_ampm(t) + "\n")
       }
     }
   }
@@ -458,6 +479,13 @@ pub fn Network::to_inp(self : Network) -> String {
   sb.write_string(
     "Report Start\t" + format_hms(self.options.report_start_sec) + "\n",
   )
+  if self.options.start_clocktime_sec != 0 {
+    sb.write_string(
+      "Start Clocktime\t" +
+      format_clocktime_ampm(self.options.start_clocktime_sec) +
+      "\n",
+    )
+  }
   if self.options.statistic != StatNone {
     sb.write_string("Statistic\t" + self.options.statistic.to_inp_name() + "\n")
   }
