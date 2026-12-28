@@ -1,12 +1,12 @@
 # Validation & Verification Report (`VALIDATION.md`)
 
-This document records the reproducible verification matrix, numerical accuracy evidence, release performance benchmarks, package integrity gates, and compatibility boundaries for **`lxran0813/epanet` (`moonbit-epanet`) `v0.8.0`**.
+This document records the reproducible verification matrix, numerical accuracy evidence, release performance benchmarks, package integrity gates, and compatibility boundaries for **`lxran0813/epanet` (`moonbit-epanet`) `v0.8.1`**.
 
 ---
 
 ## 1. Verified Toolchain & Environment
 
-- **MoonBit Compiler**: `moonc >= 1.0.0-rc1` (enforced by [`tools/check-moonc-version.py`](tools/check-moonc-version.py); verified locally on `moonc v1.0.0-rc1+3c0520448` / `moon 0.1.20261126` and in GitHub Actions `ubuntu-24.04` CI).
+- **MoonBit Compiler**: `moonc >= 1.0.0-rc1` (enforced by [`tools/check-moonc-version.py`](tools/check-moonc-version.py); verified locally and in GitHub Actions `ubuntu-24.04` CI on `moonc v1.0.0-rc3+59b6157b9` / `moon 0.1.20261218`).
 - **Compilation Backends**: JavaScript (`js`), WebAssembly GC (`wasm-gc`), and Native (`native`) — all checked, tested, and built with `--deny-warn` and zero warnings.
 - **External Offline Oracles (CI & Local Dev Only — Never Linked or Bundled)**:
   - **Official US EPA / OpenWaterAnalytics EPANET 2.2 C Engine**: invoked via `wntr==1.5.0` (`ENepanet(version=2.2)`, Revised BSD-3-Clause) in [`verification/verify_epanet22.py`](verification/verify_epanet22.py) (**20 head-to-head scenarios**).
@@ -79,9 +79,9 @@ python3 verification/verify_oracle.py
 
 ---
 
-## 4. Test Suite Coverage (140 Tests Across All 3 Backends)
+## 4. Test Suite Coverage (143 Tests Across All 3 Backends)
 
-All **140 tests** pass on `js`, `wasm-gc`, and `native` under `--deny-warn`:
+All **143 tests** pass on `js`, `wasm-gc`, and `native` under `--deny-warn`:
 
 | Test File | Scope |
 | --- | --- |
@@ -90,7 +90,7 @@ All **140 tests** pass on `js`, `wasm-gc`, and `native` under `--deny-warn`:
 | `invariants_wbtest.mbt` | White-box invariants: Flat SPA Sparse MD LU vs dense LU equivalence, analytical `df/dRe` vs central finite difference, Sherwood mass-transfer `kf` limits (turbulent/laminar/stagnant), exact RK4 vs closed-form reaction decay |
 | `hydraulics_test.mbt` & `solver_test.mbt` | Core GGA convergence, augmented PRV/PSV/PBV Lagrange enforcement, virtual-link Wagner PDA, emitter flow |
 | `eps_quality_test.mbt` & `extensions_test.mbt` & `epanet22_full_test.mbt` | Event-driven EPS, `VolCurve` & `Overflow`, compound `[RULES]` & `RULE TIMESTEP`, `[ENERGY]` TOU tariffs, all 4 `[MIXING]` models, all 4 `[SOURCES]` modes, full `[REACTIONS]` kinetics, `[TIMES] STATISTIC`, 1,025-node `grid_32x32` |
-| `audit_svg_test.mbt` & `comprehensive_domain_test.mbt` | Independent `AuditCertificate`, Fire-Flow binary search, N-1 contingency ranking, snapshot diff, XML-escaped SVG/HTML/`.rpt` exporters, dead-end `PSV`/`PRV`/`FCV`, forward/reverse/open `PBV`, active/open `TCV`, `POWER` `SPEED^3`+`SG`, `0%`-origin efficiency curves, `CHECKFREQ`/`MAXCHECK`, `MinVol`, Reservoir `MASS`, `ORDER WALL 0`, `ROUGHNESS CORRELATION` `ln(D/e)`, `IS ABOVE`/`IS BELOW` rules, in-step junction `pswitch`, `to_inp` `Start Clocktime`/`AVERAGED` round-trip, topological short-pipe Lagrangian transport, flat SPA saddle-point LU |
+| `audit_svg_test.mbt` & `comprehensive_domain_test.mbt` | Independent fail-closed `AuditCertificate` (rejecting empty results, NaN/Inf, closed-link leakage, missing pump/GPV curves), Fire-Flow binary search, N-1 contingency ranking, snapshot diff, XML-escaped SVG/HTML/`.rpt` exporters, UTF-8 BOM stripping & strict fail-closed rejection of unknown/conflicting directives across `[OPTIONS]`/`[TIMES]`/`[REACTIONS]`/`[ENERGY]`/`[TANKS]`/`[PUMPS]`/`[COORDINATES]`, dead-end `PSV`/`PRV`/`FCV`, forward/reverse/open `PBV`, active/open `TCV`, `POWER` `SPEED^3`+`SG`, `0%`-origin efficiency curves, `CHECKFREQ`/`MAXCHECK`, `MinVol`, Reservoir `MASS`, `ORDER WALL 0`, `ROUGHNESS CORRELATION` `ln(D/e)`, `IS ABOVE`/`IS BELOW` rules, in-step junction `pswitch`, `to_inp` `Start Clocktime`/`AVERAGED` round-trip, topological short-pipe Lagrangian transport, flat SPA saddle-point LU |
 | `README.mbt.md` | 4 executable `mbt check` documentation tests verifying public API examples stay compiled and accurate |
 
 ---
@@ -118,7 +118,7 @@ Every push and pull request enforces four additional production-readiness gates 
 1. **Compiler Floor Gate ([`tools/check-moonc-version.py`](tools/check-moonc-version.py))**: Enforces `moonc >= 1.0.0-rc1`.
 2. **Mooncakes Package & 9-Mutant Gate ([`tools/verify-package.py`](tools/verify-package.py) + [`tools/ci-package.py`](tools/ci-package.py))**: Builds the publishable `.zip` via `moon package --list`, verifies every MoonBit source & required doc matches the working tree byte-for-byte, confirms the verbatim official OSI Apache-2.0 `LICENSE` SHA-256 (`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), and tests that 9 adversarial mutated archives are all rejected.
 3. **Hardened CLI Consumer Contract ([`tools/ci-consumers.py`](tools/ci-consumers.py))**: **26 real subprocess checks** exercising versioned `"schema": "moonbit.epanet.v1"` envelopes, `validate`, `diff`, `--stdin` (both standalone and with `-`), `--out` + `--exclusive` atomic sibling-temp hardlink publish, UTF-8 BOM stripping, invalid UTF-8 rejection, Unicode/CJK directory paths, cross-CWD invocation, and deterministic error exit codes (including `rpt` JSON error detection).
-4. **Standalone External Public-Package Consumer ([`examples/public_consumer`](examples/public_consumer) via [`tools/ci-public-consumer.py`](tools/ci-public-consumer.py))**: Compiles and executes an external MoonBit module importing `"lxran0813/epanet@0.8.0"` inside an isolated temporary `moon work` workspace across `js`, `wasm-gc`, and `native` (`steps=13`, `hyd=14`, `svg=4879B`, `html~19.7KB`, `rpt~4.2KB`).
+4. **Standalone External Public-Package Consumer ([`examples/public_consumer`](examples/public_consumer) via [`tools/ci-public-consumer.py`](tools/ci-public-consumer.py))**: Compiles and executes an external MoonBit module importing `"lxran0813/epanet@0.8.1"` inside an isolated temporary `moon work` workspace across `js`, `wasm-gc`, and `native` (`steps=13`, `hyd=14`, `svg=4879B`, `html~19.7KB`, `rpt~4.2KB`).
 
 ---
 

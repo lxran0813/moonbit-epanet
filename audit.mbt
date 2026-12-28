@@ -11,8 +11,16 @@ pub fn compute_audit_certificate(
   let units = opts.units
   let sp_grav = opts.specific_gravity
 
+  let mut audit_valid = node_results.length() > 0
   let node_map : Map[String, NodeResult] = Map([])
   for nd in node_results {
+    if !nd.head.is_finite() ||
+      !nd.pressure.is_finite() ||
+      !nd.demand.is_finite() ||
+      !nd.emitter_flow.is_finite() ||
+      !nd.elevation.is_finite() {
+      audit_valid = false
+    }
     node_map[nd.id] = nd
   }
 
@@ -25,10 +33,24 @@ pub fn compute_audit_certificate(
   let active_valves : Array[String] = []
   let mut max_vel = 0.0
   let mut max_vel_link = ""
+  let mut max_mass_err = 0.0
+  let mut max_mass_node = ""
 
   for lr in link_results {
+    if !lr.flow.is_finite() ||
+      !lr.velocity.is_finite() ||
+      !lr.headloss.is_finite() {
+      audit_valid = false
+    }
     if lr.status == Closed {
       closed_links.push(lr.id)
+      if lr.flow.abs() > 1.0e-9 {
+        audit_valid = false
+        if lr.flow.abs() > max_mass_err {
+          max_mass_err = lr.flow.abs()
+          max_mass_node = lr.id
+        }
+      }
     } else if lr.kind == ValveLink && lr.status == Active {
       active_valves.push(lr.id)
     }
@@ -36,12 +58,15 @@ pub fn compute_audit_certificate(
       max_vel = lr.velocity
       max_vel_link = lr.id
     }
-    net_inflow[lr.node1] = net_inflow[lr.node1] - lr.flow
-    net_inflow[lr.node2] = net_inflow[lr.node2] + lr.flow
+    match (net_inflow.get(lr.node1), net_inflow.get(lr.node2)) {
+      (Some(in1), Some(in2)) => {
+        net_inflow[lr.node1] = in1 - lr.flow
+        net_inflow[lr.node2] = in2 + lr.flow
+      }
+      _ => audit_valid = false
+    }
   }
 
-  let mut max_mass_err = 0.0
-  let mut max_mass_node = ""
   let mut total_supply = 0.0
   let mut total_demand = 0.0
   let mut total_req_junc = 0.0
@@ -114,118 +139,151 @@ pub fn compute_audit_certificate(
     if lr.status == Closed {
       continue
     }
-    let n1 = node_map[lr.node1]
-    let n2 = node_map[lr.node2]
+    let (n1, n2) = match (node_map.get(lr.node1), node_map.get(lr.node2)) {
+      (Some(a), Some(b)) => (a, b)
+      _ => {
+        audit_valid = false
+        continue
+      }
+    }
     let hl_actual_ft = length_to_ft(n1.head - n2.head, units)
     let q_cfs = flow_to_cfs(lr.flow, units)
 
     let err_ft = match lr.kind {
-      PipeLink => {
-        let p = pipe_map[lr.id]
-        let ev = eval_pipe_headloss(
-          q_cfs,
-          length_to_ft(p.length, units),
-          diameter_to_ft(p.diameter, units),
-          p.roughness,
-          p.minor_loss,
-          opts.headloss,
-          units,
-          opts.viscosity,
-        )
-        (hl_actual_ft - ev.headloss_ft).abs()
-      }
-      PumpLink => {
-        let pm = pump_map[lr.id]
-        let spd_o = match ov.link_setting_override.get(pm.id) {
-          Some(s) => s
-          None => pm.speed
-        }
-        let spd_m = match ov.pump_speed_mult.get(pm.id) {
-          Some(m) => m
-          None => 1.0
-        }
-        match fit_pump_curve(pm.spec, net.curves, units) {
-          Ok(fc) => {
-            let ev = eval_pump_headloss(q_cfs, fc, spd_o * spd_m, sp_grav)
+      PipeLink =>
+        match pipe_map.get(lr.id) {
+          Some(p) => {
+            let ev = eval_pipe_headloss(
+              q_cfs,
+              length_to_ft(p.length, units),
+              diameter_to_ft(p.diameter, units),
+              p.roughness,
+              p.minor_loss,
+              opts.headloss,
+              units,
+              opts.viscosity,
+            )
             (hl_actual_ft - ev.headloss_ft).abs()
           }
-          Err(_) => 0.0
-        }
-      }
-      ValveLink => {
-        let vl = valve_map[lr.id]
-        let raw_set = match ov.link_setting_override.get(vl.id) {
-          Some(s) => s
-          None => vl.setting
-        }
-        let d_ft = diameter_to_ft(vl.diameter, units)
-        match vl.valve_type {
-          PRV =>
-            if lr.status == Active {
-              let target_h = length_to_ft(n2.elevation, units) +
-                pressure_to_head_ft(raw_set, units, sp_grav)
-              (length_to_ft(n2.head, units) - target_h).abs()
-            } else {
-              let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
-              (hl_actual_ft - ev.headloss_ft).abs()
-            }
-          PSV =>
-            if lr.status == Active {
-              let target_h = length_to_ft(n1.elevation, units) +
-                pressure_to_head_ft(raw_set, units, sp_grav)
-              (length_to_ft(n1.head, units) - target_h).abs()
-            } else {
-              let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
-              (hl_actual_ft - ev.headloss_ft).abs()
-            }
-          FCV =>
-            if lr.status == Active {
-              // Active FCV enforces flow Q == raw_set (checked in user flow units below)
-              0.0
-            } else {
-              let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
-              (hl_actual_ft - ev.headloss_ft).abs()
-            }
-          PBV =>
-            if lr.status == Active {
-              let pbv_ft = pressure_to_head_ft(raw_set, units, sp_grav)
-              (hl_actual_ft - pbv_ft).abs()
-            } else {
-              let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
-              (hl_actual_ft - ev.headloss_ft).abs()
-            }
-          TCV => {
-            let k_loss = if lr.status == Active {
-              raw_set
-            } else {
-              vl.minor_loss
-            }
-            let ev = eval_minor_loss_valve(q_cfs, d_ft, k_loss)
-            (hl_actual_ft - ev.headloss_ft).abs()
+          None => {
+            audit_valid = false
+            0.0
           }
-          GPV =>
-            match vl.curve_id {
-              Some(cid) =>
-                match fit_gpv_curve(cid, net.curves, units) {
-                  Ok(pts) => {
-                    let ev = eval_gpv_headloss(q_cfs, pts)
-                    (hl_actual_ft - ev.headloss_ft).abs()
-                  }
-                  Err(_) => 0.0
+        }
+      PumpLink =>
+        match pump_map.get(lr.id) {
+          Some(pm) => {
+            let spd_o = match ov.link_setting_override.get(pm.id) {
+              Some(s) => s
+              None => pm.speed
+            }
+            let spd_m = match ov.pump_speed_mult.get(pm.id) {
+              Some(m) => m
+              None => 1.0
+            }
+            match fit_pump_curve(pm.spec, net.curves, units) {
+              Ok(fc) => {
+                let ev = eval_pump_headloss(q_cfs, fc, spd_o * spd_m, sp_grav)
+                (hl_actual_ft - ev.headloss_ft).abs()
+              }
+              Err(_) => {
+                audit_valid = false
+                0.0
+              }
+            }
+          }
+          None => {
+            audit_valid = false
+            0.0
+          }
+        }
+      ValveLink =>
+        match valve_map.get(lr.id) {
+          None => {
+            audit_valid = false
+            0.0
+          }
+          Some(vl) => {
+            let raw_set = match ov.link_setting_override.get(vl.id) {
+              Some(s) => s
+              None => vl.setting
+            }
+            let d_ft = diameter_to_ft(vl.diameter, units)
+            match vl.valve_type {
+              PRV =>
+                if lr.status == Active {
+                  let target_h = length_to_ft(n2.elevation, units) +
+                    pressure_to_head_ft(raw_set, units, sp_grav)
+                  (length_to_ft(n2.head, units) - target_h).abs()
+                } else {
+                  let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
+                  (hl_actual_ft - ev.headloss_ft).abs()
                 }
-              None => 0.0
+              PSV =>
+                if lr.status == Active {
+                  let target_h = length_to_ft(n1.elevation, units) +
+                    pressure_to_head_ft(raw_set, units, sp_grav)
+                  (length_to_ft(n1.head, units) - target_h).abs()
+                } else {
+                  let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
+                  (hl_actual_ft - ev.headloss_ft).abs()
+                }
+              FCV =>
+                if lr.status == Active {
+                  // Active FCV enforces flow Q == raw_set (checked in user flow units below)
+                  0.0
+                } else {
+                  let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
+                  (hl_actual_ft - ev.headloss_ft).abs()
+                }
+              PBV =>
+                if lr.status == Active {
+                  let pbv_ft = pressure_to_head_ft(raw_set, units, sp_grav)
+                  (hl_actual_ft - pbv_ft).abs()
+                } else {
+                  let ev = eval_minor_loss_valve(q_cfs, d_ft, vl.minor_loss)
+                  (hl_actual_ft - ev.headloss_ft).abs()
+                }
+              TCV => {
+                let k_loss = if lr.status == Active {
+                  raw_set
+                } else {
+                  vl.minor_loss
+                }
+                let ev = eval_minor_loss_valve(q_cfs, d_ft, k_loss)
+                (hl_actual_ft - ev.headloss_ft).abs()
+              }
+              GPV =>
+                match vl.curve_id {
+                  Some(cid) =>
+                    match fit_gpv_curve(cid, net.curves, units) {
+                      Ok(pts) => {
+                        let ev = eval_gpv_headloss(q_cfs, pts)
+                        (hl_actual_ft - ev.headloss_ft).abs()
+                      }
+                      Err(_) => {
+                        audit_valid = false
+                        0.0
+                      }
+                    }
+                  None => {
+                    audit_valid = false
+                    0.0
+                  }
+                }
             }
+          }
         }
-      }
     }
     let err_user = ft_to_length(err_ft, units)
-    if err_user > max_hl_err {
+    if !err_user.is_finite() {
+      audit_valid = false
+    } else if err_user > max_hl_err {
       max_hl_err = err_user
       max_hl_link = lr.id
     }
     if lr.kind == ValveLink && lr.status == Active {
-      let vl = valve_map[lr.id]
-      if vl.valve_type == FCV {
+      if valve_map.get(lr.id) is Some(vl) && vl.valve_type == FCV {
         let raw_set = match ov.link_setting_override.get(vl.id) {
           Some(s) => s
           None => vl.setting
@@ -253,7 +311,11 @@ pub fn compute_audit_certificate(
   }
   let mass_tol = (total_demand.abs() + 1.0) * 1.0e-4
   let hl_tol = 1.0e-3
-  let certified = max_mass_err <= mass_tol && max_hl_err <= hl_tol
+  let certified = audit_valid &&
+    max_mass_err.is_finite() &&
+    max_hl_err.is_finite() &&
+    max_mass_err <= mass_tol &&
+    max_hl_err <= hl_tol
 
   {
     certified,

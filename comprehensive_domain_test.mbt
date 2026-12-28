@@ -1510,3 +1510,145 @@ test "topological Lagrangian transport propagates across short-pipe chain withou
   let c5 = qval_cd(q.final_node_values, "J5")
   assert_true(c5 > 1.8 && c5 <= 2.0)
 }
+
+///|
+test "Network::from_inp strips leading UTF-8 BOM and preserves line numbers and physics" {
+  let base_inp = @epanet.benchmark_two_loop_inp()
+  let bom_inp = "\u{FEFF}" + base_inp
+  let net_base = @epanet.Network::from_inp(base_inp).unwrap()
+  let net_bom = @epanet.Network::from_inp(bom_inp).unwrap()
+  let s_base = net_base.solve_steady_state().unwrap()
+  let s_bom = net_bom.solve_steady_state().unwrap()
+  let diff = @epanet.compare_snapshots(s_base, s_bom, 1.0e-12, 1.0e-12).unwrap()
+  assert_true(diff.within_tolerance && s_bom.audit.certified)
+
+  // Verify line numbers remain 1-based after stripping UTF-8 BOM
+  let bad_bom = "\u{FEFF}[OPTIONS]\nUnits NOT_A_UNIT\n[END]\n"
+  assert_true(
+    @epanet.Network::from_inp(bad_bom) is Err(ParseError(2, "OPTIONS", _)),
+  )
+}
+
+///|
+test "fail-closed parser rejects unknown or conflicting directives across OPTIONS, TIMES, REACTIONS, ENERGY, TANKS, PUMPS, COORDINATES" {
+  // Unknown [OPTIONS] keyword
+  assert_true(
+    @epanet.Network::from_inp("[OPTIONS]\nUNKNOWN_OPT 42\n[END]\n")
+    is Err(ParseError(2, "OPTIONS", _)),
+  )
+  // Invalid UNBALANCED mode
+  assert_true(
+    @epanet.Network::from_inp("[OPTIONS]\nUNBALANCED MAYBE\n[END]\n")
+    is Err(ParseError(2, "OPTIONS", _)),
+  )
+  // External binary HYDRAULICS USE must fail closed
+  assert_true(
+    @epanet.Network::from_inp("[OPTIONS]\nHYDRAULICS USE saved.hyd\n[END]\n")
+    is Err(ParseError(2, "OPTIONS", _)),
+  )
+  // Conflicting PRESSURE unit override must fail closed (never silently ignore unit!)
+  assert_true(
+    @epanet.Network::from_inp("[OPTIONS]\nUnits GPM\nPressure KPA\n[END]\n")
+    is Err(ParseError(3, "OPTIONS", _)),
+  )
+  // Matching PRESSURE unit override, blank MAP, SEGMENTS, and HYDRAULICS SAVE are accepted
+  let ok_opts =
+    #|[JUNCTIONS]
+    #|J1 0 10
+    #|[RESERVOIRS]
+    #|R1 50
+    #|[PIPES]
+    #|P1 R1 J1 100 12 130 0 Open
+    #|[OPTIONS]
+    #|Units GPM
+    #|Pressure PSI
+    #|Segments 1000
+    #|Hydraulics Save out.hyd
+    #|Map
+    #|[END]
+  assert_true(@epanet.Network::from_inp(ok_opts) is Ok(_))
+
+  // Unknown [TIMES], [REACTIONS], [ENERGY], invalid tank overflow, odd pump kv, short coordinates
+  assert_true(
+    @epanet.Network::from_inp("[TIMES]\nHYDRAULIC STEP 1:00\n[END]\n")
+    is Err(ParseError(2, "TIMES", _)),
+  )
+  assert_true(
+    @epanet.Network::from_inp("[REACTIONS]\nORDER UNKNOWN 1\n[END]\n")
+    is Err(ParseError(2, "REACTIONS", _)),
+  )
+  assert_true(
+    @epanet.Network::from_inp("[REACTIONS]\nGLOBAL TYPO -0.5\n[END]\n")
+    is Err(ParseError(2, "REACTIONS", _)),
+  )
+  assert_true(
+    @epanet.Network::from_inp("[ENERGY]\nGLOBAL EFF 80\n[END]\n")
+    is Err(ParseError(2, "ENERGY", _)),
+  )
+  assert_true(
+    @epanet.Network::from_inp("[ENERGY]\nPUMP P1 BOGUS 10\n[END]\n")
+    is Err(ParseError(2, "ENERGY", _)),
+  )
+  assert_true(
+    @epanet.Network::from_inp("[TANKS]\nT1 10 3 1 5 8 0 * MAYBE\n[END]\n")
+    is Err(ParseError(2, "TANKS", _)),
+  )
+  assert_true(
+    @epanet.Network::from_inp("[PUMPS]\nPMP1 R1 J1 HEAD H1 SPEED\n[END]\n")
+    is Err(ParseError(2, "PUMPS", _)),
+  )
+  assert_true(
+    @epanet.Network::from_inp("[COORDINATES]\nJ1 10.0\n[END]\n")
+    is Err(ParseError(2, "COORDINATES", _)),
+  )
+}
+
+///|
+test "compute_audit_certificate fails closed on empty results, missing curves, non-finite values, and leaking closed links" {
+  let net = @epanet.load_benchmark("two_loop").unwrap()
+  let snap = net.solve_steady_state().unwrap()
+  assert_true(snap.audit.certified)
+
+  // 1. Empty node results must never certify
+  let cert_empty = @epanet.compute_audit_certificate(
+    net,
+    [],
+    [],
+    @epanet.SolveOverrides::none(),
+  )
+  assert_false(cert_empty.certified)
+
+  // 2. Closed link carrying non-zero flow must never certify
+  let bad_links = snap.links.copy()
+  bad_links[0] = { ..bad_links[0], status: @epanet.Closed, flow: 12.5, }
+  let cert_leak = @epanet.compute_audit_certificate(
+    net,
+    snap.nodes,
+    bad_links,
+    @epanet.SolveOverrides::none(),
+  )
+  assert_false(cert_leak.certified)
+
+  // 3. Unresolvable pump curve inside audit must never silently return 0.0 residual and certify
+  let pda_net = @epanet.load_benchmark("pda_gpv").unwrap()
+  let pda_snap = pda_net.solve_steady_state().unwrap()
+  let stripped_gpv = { ..pda_net, curves: [], }
+  let cert_bad_gpv = @epanet.compute_audit_certificate(
+    stripped_gpv,
+    pda_snap.nodes,
+    pda_snap.links,
+    @epanet.SolveOverrides::none(),
+  )
+  assert_false(cert_bad_gpv.certified)
+
+  // 4. Non-finite nodal head must never certify
+  let nan_nodes = snap.nodes.copy()
+  nan_nodes[0] = { ..nan_nodes[0], head: 0.0 / 0.0, }
+  let cert_nan = @epanet.compute_audit_certificate(
+    net,
+    nan_nodes,
+    snap.links,
+    @epanet.SolveOverrides::none(),
+  )
+  assert_false(cert_nan.certified)
+}

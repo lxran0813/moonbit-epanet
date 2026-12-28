@@ -4,16 +4,16 @@
 
 - **Repository**: [lxran0813/moonbit-epanet](https://github.com/lxran0813/moonbit-epanet)
 - **Mooncakes Package**: [lxran0813/epanet](https://mooncakes.io/docs/lxran0813/epanet) (`moon add lxran0813/epanet`)
-- **Version & Toolchain**: `v0.8.0` · `moonc >= 1.0.0-rc1` (enforced by [`tools/check-moonc-version.py`](tools/check-moonc-version.py); verified on `moonc v1.0.0-rc1+3c0520448`, `moon 0.1.20261126`)
+- **Version & Toolchain**: `v0.8.1` · `moonc >= 1.0.0-rc1` (enforced by [`tools/check-moonc-version.py`](tools/check-moonc-version.py); verified on `moonc v1.0.0-rc3+59b6157b9`, `moon 0.1.20261218`)
 - **Backends**: JavaScript (`js`), WebAssembly GC (`wasm-gc`), and Native (`native`) — zero C FFI, zero third-party runtime dependencies (`moonbitlang/core` only)
-- **Verification**: 140 tests (incl. [`README.mbt.md`](README.mbt.md) executable doc-tests) · **20 head-to-head scenarios verified against the official US EPA / OWA EPANET 2.2 C engine** (`ENepanet(version=2.2)`) & independent Python+NumPy solver · Full evidence in [`VALIDATION.md`](VALIDATION.md)
+- **Verification**: 143 tests (incl. [`README.mbt.md`](README.mbt.md) executable doc-tests) · **20 head-to-head scenarios verified against the official US EPA / OWA EPANET 2.2 C engine** (`ENepanet(version=2.2)`) & independent Python+NumPy solver · Full evidence in [`VALIDATION.md`](VALIDATION.md)
 - **License**: Apache-2.0 (verbatim OSI text in [`LICENSE`](LICENSE); attribution & benchmark provenance in [`NOTICE`](NOTICE))
 
 ---
 
 ## Why This Project Exists (Ecosystem Positioning)
 
-A full scan of `mooncakes.io` (4,130 published modules as of 2026-11-29) and public MoonBit GitHub repositories shows **no existing EPANET `.inp` parser, pressurized pipe-network hydraulic solver, or water-quality transport engine** in the MoonBit ecosystem. Traditionally, running EPANET in browsers, serverless workers, or edge IoT twins requires wrapping legacy 1990s C code via Emscripten with opaque global mutable state.
+A full concept-and-synonym scan of `mooncakes.io` (**4,936** published modules as of **2026-12-28**) and public MoonBit GitHub repositories shows **no existing EPANET `.inp` parser, pressurized pipe-network hydraulic solver, or water-quality transport engine** in the MoonBit ecosystem (adjacent scientific/fluid packages cover distinct domains: `ChrisTu117/moonprop` implements IAPWS-IF97 water/steam thermophysical properties, `castiel-io/tethys@0.2.1` covers ocean science seawater/tide libraries, and `jqlssg/moonkinetics@0.1.0` solves stochastic chemical master equations rather than pressurized distribution networks). Traditionally, running EPANET in browsers, serverless workers, or edge IoT twins requires wrapping legacy 1990s C code via Emscripten with opaque global mutable state.
 
 `lxran0813/epanet` targets **complete EPANET 2.2 core standard compatibility** in a clean-room, strongly typed, multi-target MoonBit library and CLI suite:
 
@@ -54,7 +54,7 @@ git clone https://github.com/lxran0813/moonbit-epanet.git
 cd moonbit-epanet
 ```
 
-### 1. Run all 140 tests (including `README.mbt.md` doc-tests) across JS, Wasm-GC, and Native
+### 1. Run all 143 tests (including `README.mbt.md` doc-tests) across JS, Wasm-GC, and Native
 
 ```bash
 moon check --target all --deny-warn
@@ -110,7 +110,7 @@ let eps = net.solve_eps().unwrap()
 assert_true(eps.summary.all_converged && eps.summary.all_certified)
 
 let qual = net.solve_water_quality(eps).unwrap()
-let html = @epanet.render_eps_report_html(net, eps, quality=Some(qual))
+let html = @epanet.render_eps_report_html(net, eps, quality=qual)
 ```
 
 ---
@@ -150,7 +150,7 @@ moon build --target native --release --deny-warn
 python3 verification/verify_oracle.py
 ```
 
-Measured results on `moonc v1.0.0-rc1+3c0520448`:
+Measured results on `moonc v1.0.0-rc3+59b6157b9`:
 
 | Benchmark | Nodes / Links | Model / Units | GGA Iters | Max `|dH|` vs Python+NumPy | Max `|dQ|` vs Python+NumPy | Max Cross-Backend `|dH|` (JS/Wasm-GC/Native) | Audit Certified |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -201,8 +201,8 @@ Median of 5 full release CLI process runs (parse + solve + audit + JSON output, 
 | `benchmarks.mbt` | 11 built-in literature/public/engineering benchmarks (`two_loop`, `net1`, `hanoi`, `prv_darcy`, `three_reservoir`, `pda_gpv`, `rules_tariff`, `tank_mixing`, `grid_10x10`, `grid_32x32` 1,025-node, `multi_zone`) |
 | `cmd/*` | 5 multi-target runnable MoonBit CLI programs (`main`, `solve_benchmark`, `audit_suite`, `render_svg`, `render_report`) |
 | `js/` & `tools/epanet.cjs` | CommonJS foreign-library bindings (`schema: "moonbit.epanet.v1"`) and hardened Node.js CLI (`validate`, `solve`, `eps`, `diff`, `fireflow`, `n1`, `svg`, `report`, `rpt`, `--stdin`, `--out`, `--exclusive`) |
-| `examples/public_consumer/` | Standalone external MoonBit module importing `"lxran0813/epanet@0.8.0"`, verified across JS/Wasm-GC/Native inside an isolated `moon work` workspace |
-| `*_test.mbt`, `*_wbtest.mbt`, `README.mbt.md` | 140 comprehensive black-box, white-box, 10-unit physical invariance, boundary/diagnostic, full EPANET 2.2 domain, and executable documentation tests |
+| `examples/public_consumer/` | Standalone external MoonBit module importing `"lxran0813/epanet@0.8.1"`, verified across JS/Wasm-GC/Native inside an isolated `moon work` workspace |
+| `*_test.mbt`, `*_wbtest.mbt`, `README.mbt.md` | 143 comprehensive black-box, white-box, 10-unit physical invariance, fail-closed boundary/diagnostic, full EPANET 2.2 domain, and executable documentation tests |
 | `verification/verify_epanet22.py` | 20 head-to-head cross-verifications against the **official US EPA / OWA EPANET 2.2 C engine** (`ENepanet(version=2.2)` via external `wntr==1.5.0`) |
 | `verification/verify_oracle.py` | Independent Python + NumPy Newton-Raphson oracle (7 steady benchmarks incl. 101-node sparse LU grid), 1,025-node `grid_32x32` & 4-model `tank_mixing` 3-backend parity checker, `LICENSE` SHA-256 check, and CLI test harness |
 | `tools/{check-moonc-version,verify-package,ci-package,ci-consumers,ci-public-consumer,bench_perf}.py` | Compiler floor gate, Mooncakes ZIP + 9-mutant rejection gate, 26-check CLI contract harness, 3-backend public-package consumer harness, and release perf benchmark |

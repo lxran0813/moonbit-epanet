@@ -545,8 +545,15 @@ fn parse_inp_inner(
   let pump_pat_overrides : Array[(String, String, Int32)] = []
   let extra_demands : Array[(String, Double, String?, Int32)] = []
   let demand_reset_seen : Map[String, Bool] = Map([])
+  let mut explicit_pressure_unit : (String, Int32)? = None
 
-  let lines = split_lines(input)
+  // Strip a single optional leading UTF-8 BOM (\u{FEFF}) common in Windows EPANET .inp exports
+  let clean_input = if input.has_prefix("\u{FEFF}") {
+    input.exact_view(start=1, end=input.length()).to_owned()
+  } else {
+    input
+  }
+  let lines = split_lines(clean_input)
   let mut section = ""
   for idx in 0..<lines.length() {
     let line_no : Int32 = idx + 1
@@ -646,7 +653,17 @@ fn parse_inp_inner(
           None
         }
         let can_overflow = if toks.length() >= 9 {
-          ascii_upper(toks[8]) == "YES"
+          match ascii_upper(toks[8]) {
+            "YES" => true
+            "NO" | "*" => false
+            _ =>
+              raise Bad(
+                line_no,
+                section,
+                "invalid tank overflow flag (expected YES, NO, or *): " +
+                toks[8],
+              )
+          }
         } else {
           false
         }
@@ -720,6 +737,9 @@ fn parse_inp_inner(
         let id = toks[0]
         let node1 = toks[1]
         let node2 = toks[2]
+        if (toks.length() - 3) % 2 != 0 {
+          raise Bad(line_no, section, "pump keyword parameter missing value")
+        }
         let mut spec : PumpSpec? = None
         let mut speed = 1.0
         let mut speed_pat : String? = None
@@ -943,7 +963,12 @@ fn parse_inp_inner(
       }
       "REACTIONS" => {
         let k0 = ascii_upper(toks[0])
-        if k0 == "ORDER" && toks.length() >= 3 {
+        if k0 == "ORDER" {
+          if toks.length() < 3 {
+            raise Bad(
+              line_no, section, "incomplete [REACTIONS] ORDER directive",
+            )
+          }
           let k1 = ascii_upper(toks[1])
           let v = parse_f64_strict(toks[2], line_no, section, "reaction_order")
           if k1 == "BULK" {
@@ -952,14 +977,31 @@ fn parse_inp_inner(
             opts = { ..opts, wall_reaction_order: v, }
           } else if k1 == "TANK" {
             opts = { ..opts, tank_reaction_order: v, }
+          } else {
+            raise Bad(
+              line_no,
+              section,
+              "unknown [REACTIONS] ORDER target: " + toks[1],
+            )
           }
-        } else if k0 == "GLOBAL" && toks.length() >= 3 {
+        } else if k0 == "GLOBAL" {
+          if toks.length() < 3 {
+            raise Bad(
+              line_no, section, "incomplete [REACTIONS] GLOBAL directive",
+            )
+          }
           let k1 = ascii_upper(toks[1])
           let v = parse_f64_strict(toks[2], line_no, section, "reaction_coeff")
           if k1 == "BULK" {
             opts = { ..opts, global_bulk_coeff: v, }
           } else if k1 == "WALL" {
             opts = { ..opts, global_wall_coeff: v, }
+          } else {
+            raise Bad(
+              line_no,
+              section,
+              "unknown [REACTIONS] GLOBAL target: " + toks[1],
+            )
           }
         } else if k0 == "LIMITING" &&
           toks.length() >= 3 &&
@@ -990,6 +1032,12 @@ fn parse_inp_inner(
         } else if k0 == "TANK" && toks.length() >= 3 {
           let v = parse_f64_strict(toks[2], line_no, section, "tank_bulk_coeff")
           tank_bulk_overrides.push((toks[1], v, line_no))
+        } else {
+          raise Bad(
+            line_no,
+            section,
+            "unknown or incomplete [REACTIONS] directive: " + clean,
+          )
         }
       }
       "SOURCES" => {
@@ -1060,7 +1108,10 @@ fn parse_inp_inner(
       }
       "ENERGY" => {
         let k0 = ascii_upper(toks[0])
-        if k0 == "GLOBAL" && toks.length() >= 3 {
+        if k0 == "GLOBAL" {
+          if toks.length() < 3 {
+            raise Bad(line_no, section, "incomplete [ENERGY] GLOBAL directive")
+          }
           let k1 = ascii_upper(toks[1])
           if k1 == "EFFICIENCY" {
             let eff_pct = parse_f64_strict(
@@ -1078,13 +1129,22 @@ fn parse_inp_inner(
             opts = { ..opts, global_energy_price: pr, }
           } else if k1 == "PATTERN" {
             opts = { ..opts, energy_price_pattern: opt_id_tok(toks[2]), }
+          } else {
+            raise Bad(
+              line_no,
+              section,
+              "unknown [ENERGY] GLOBAL parameter: " + toks[1],
+            )
           }
         } else if k0 == "DEMAND" &&
           toks.length() >= 3 &&
           ascii_upper(toks[1]) == "CHARGE" {
           let dc = parse_f64_strict(toks[2], line_no, section, "DEMAND CHARGE")
           opts = { ..opts, demand_charge: dc, }
-        } else if k0 == "PUMP" && toks.length() >= 4 {
+        } else if k0 == "PUMP" {
+          if toks.length() < 4 {
+            raise Bad(line_no, section, "incomplete [ENERGY] PUMP directive")
+          }
           let pid = toks[1]
           let param = ascii_upper(toks[2])
           if param == "EFFICIENCY" {
@@ -1097,12 +1157,24 @@ fn parse_inp_inner(
             if opt_id_tok(toks[3]) is Some(pid_pat) {
               pump_pat_overrides.push((pid, pid_pat, line_no))
             }
+          } else {
+            raise Bad(
+              line_no,
+              section,
+              "unknown [ENERGY] PUMP parameter: " + toks[2],
+            )
           }
+        } else {
+          raise Bad(
+            line_no,
+            section,
+            "unknown or incomplete [ENERGY] directive: " + clean,
+          )
         }
       }
       "TIMES" => {
         if toks.length() < 2 {
-          continue
+          raise Bad(line_no, section, "incomplete [TIMES] directive: " + clean)
         }
         let k0 = ascii_upper(toks[0])
         if k0 == "DURATION" {
@@ -1176,15 +1248,30 @@ fn parse_inp_inner(
               )
               opts = { ..opts, start_clocktime_sec: sec, }
             }
-            _ => ()
+            _ =>
+              raise Bad(line_no, section, "unknown [TIMES] directive: " + clean)
           }
+        } else {
+          raise Bad(
+            line_no,
+            section,
+            "unknown or incomplete [TIMES] directive: " + clean,
+          )
         }
       }
       "OPTIONS" => {
-        if toks.length() < 2 {
+        let k0 = ascii_upper(toks[0])
+        if k0 == "MAP" {
+          // Optional GUI map filename (display metadata only; may be blank)
           continue
         }
-        let k0 = ascii_upper(toks[0])
+        if toks.length() < 2 {
+          raise Bad(
+            line_no,
+            section,
+            "incomplete [OPTIONS] directive: " + clean,
+          )
+        }
         match k0 {
           "UNITS" =>
             opts = {
@@ -1216,6 +1303,12 @@ fn parse_inp_inner(
                 10
               }
               opts = { ..opts, unbalanced_continue: extra.max(1), }
+            } else {
+              raise Bad(
+                line_no,
+                section,
+                "unsupported [OPTIONS] UNBALANCED mode: " + toks[1],
+              )
             }
           }
           "ACCURACY" => {
@@ -1254,6 +1347,27 @@ fn parse_inp_inner(
             let v = parse_f64_strict(toks[1], line_no, section, "VISCOSITY")
             opts = { ..opts, viscosity: v, }
           }
+          "SEGMENTS" => {
+            // Legacy EPANET 2.0 water-quality segment hint (validated as integer)
+            let _ = parse_i32_strict(toks[1], line_no, section, "SEGMENTS")
+          }
+          "HYDRAULICS" => {
+            let hmode = ascii_upper(toks[1])
+            if hmode == "SAVE" {
+              // Optional binary hydraulics output path (does not change physics)
+              ()
+            } else if hmode == "USE" {
+              raise Bad(
+                line_no, section, "external binary HYDRAULICS USE files are not supported in pure-memory solver",
+              )
+            } else {
+              raise Bad(
+                line_no,
+                section,
+                "unsupported [OPTIONS] HYDRAULICS mode: " + toks[1],
+              )
+            }
+          }
           "PATTERN" => opts = { ..opts, default_pattern: opt_id_tok(toks[1]), }
           "QUALITY" => {
             let qkind = ascii_upper(toks[1])
@@ -1272,6 +1386,18 @@ fn parse_inp_inner(
               opts = { ..opts, quality_mode: Chemical(toks[1]), }
             }
           }
+          "PRESSURE" =>
+            if toks.length() >= 3 && ascii_upper(toks[1]) == "EXPONENT" {
+              let pe = parse_f64_strict(
+                toks[2],
+                line_no,
+                section,
+                "PRESSURE EXPONENT",
+              )
+              opts = { ..opts, pressure_exponent: pe, }
+            } else {
+              explicit_pressure_unit = Some((ascii_upper(toks[1]), line_no))
+            }
           _ =>
             if toks.length() >= 3 {
               let pair = k0 + " " + ascii_upper(toks[1])
@@ -1310,10 +1436,6 @@ fn parse_inp_inner(
                   let rp = parse_f64_strict(toks[2], line_no, section, pair)
                   opts = { ..opts, required_pressure: rp, }
                 }
-                "PRESSURE EXPONENT" => {
-                  let pe = parse_f64_strict(toks[2], line_no, section, pair)
-                  opts = { ..opts, pressure_exponent: pe, }
-                }
                 "HEAD ERROR" => {
                   let v = parse_f64_strict(toks[2], line_no, section, pair)
                   opts = { ..opts, head_error: v, }
@@ -1334,8 +1456,19 @@ fn parse_inp_inner(
                   let v = parse_i32_strict(toks[2], line_no, section, pair)
                   opts = { ..opts, max_check: v, }
                 }
-                _ => ()
+                _ =>
+                  raise Bad(
+                    line_no,
+                    section,
+                    "unknown or unsupported [OPTIONS] directive: " + clean,
+                  )
               }
+            } else {
+              raise Bad(
+                line_no,
+                section,
+                "unknown or unsupported [OPTIONS] directive: " + clean,
+              )
             }
         }
       }
@@ -1407,12 +1540,14 @@ fn parse_inp_inner(
           }
         }
       }
-      "COORDINATES" =>
-        if toks.length() >= 3 {
-          let x = parse_f64_strict(toks[1], line_no, section, "coord_x")
-          let y = parse_f64_strict(toks[2], line_no, section, "coord_y")
-          coords.push((toks[0], x, y))
+      "COORDINATES" => {
+        if toks.length() < 3 {
+          raise Bad(line_no, section, "coordinate requires node ID, X, and Y")
         }
+        let x = parse_f64_strict(toks[1], line_no, section, "coord_x")
+        let y = parse_f64_strict(toks[2], line_no, section, "coord_y")
+        coords.push((toks[0], x, y))
+      }
       // Non-hydraulic display/metadata sections standard in EPANET 2.2 .inp files
       "TAGS" | "REPORT" | "VERTICES" | "LABELS" | "BACKDROP" => ()
       _ =>
@@ -1424,6 +1559,25 @@ fn parse_inp_inner(
 
   if cur_rule is Some(last_rule) {
     rules.push(last_rule)
+  }
+
+  // Fail-closed validation of explicit [OPTIONS] PRESSURE unit directive against resolved flow units
+  if explicit_pressure_unit is Some((pu, lno)) {
+    let matches_system = if opts.units.is_si() {
+      pu == "METERS" || pu == "M"
+    } else {
+      pu == "PSI"
+    }
+    if !matches_system {
+      raise Bad(
+        lno,
+        "OPTIONS",
+        "unsupported explicit PRESSURE unit override '" +
+        pu +
+        "' for flow units " +
+        opts.units.to_inp_name(),
+      )
+    }
   }
 
   // Apply deferred pump default efficiency & per-pump [ENERGY] overrides
