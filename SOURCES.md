@@ -4,7 +4,7 @@ All source code, CLI tooling, test suites, HTML/SVG/text renderers, and verifica
 
 ## License Integrity
 
-- Root [`LICENSE`](LICENSE) is the **verbatim, unmodified official OSI Apache License 2.0 text** (`https://www.apache.org/licenses/LICENSE-2.0.txt`, 11,358 bytes, 202 lines, SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), pinned to LF via `.gitattributes` and continuously checked on every CI run by `tools/verify-package.py` and `verification/verify_oracle.py`. All current `mooncakes.io` releases (`>= 0.4.1`, latest `0.8.2`) distribute this exact verbatim OSI `LICENSE` together with [`NOTICE`](NOTICE).
+- Root [`LICENSE`](LICENSE) is the **verbatim, unmodified official OSI Apache License 2.0 text** (`https://www.apache.org/licenses/LICENSE-2.0.txt`, 11,358 bytes, 202 lines, SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), pinned to LF via `.gitattributes` and continuously checked on every CI run by `tools/verify-package.py` and `verification/verify_oracle.py`. All current `mooncakes.io` releases (`>= 0.4.1`, latest `0.8.3`) distribute this exact verbatim OSI `LICENSE` together with [`NOTICE`](NOTICE).
 - Project copyright, benchmark provenance notices, and the verbatim upstream MIT permission notice (included defensively for cross-jurisdiction attribution of U.S. EPA `Net1` tutorial parameters alongside 17 U.S.C. § 105) are maintained in [`NOTICE`](NOTICE) per Apache-2.0 Section 4(d).
 
 ## Algorithms & Specifications Referenced
@@ -52,7 +52,7 @@ Every `.inp` file under `examples/` and every benchmark string in `benchmarks.mb
 
 ## Offline Independent Reference Verification
 
-The `verification/` directory contains only this project's own original Apache-2.0 Python verification scripts. External third-party verification packages (`NumPy`, `WNTR`, and the compiled EPANET 2.2 C shared library) are installed strictly out-of-band in local dev / CI environments and are **never linked, copied, or bundled** into the MoonBit runtime or published Mooncakes package:
+The `verification/` directory contains only this project's own original Apache-2.0 Python verification scripts and is excluded from the published Mooncakes archive via `.moonignore` (enforced by `tools/verify-package.py`). External third-party verification packages (`NumPy`, `WNTR`, and the compiled EPANET 2.2 C shared library) are installed strictly out-of-band in local dev / CI environments and are **never linked, copied, or bundled** into the MoonBit runtime or published Mooncakes package:
 
 - [`verification/verify_epanet22.py`](verification/verify_epanet22.py) invokes external **WNTR `1.5.0`** (`Revised BSD-3-Clause`, Sandia National Laboratories / U.S. EPA) to run the **official compiled US EPA / OpenWaterAnalytics EPANET 2.2 C engine** (`ENepanet(version=2.2)`) head-to-head against `moonbit-epanet` across **20 scenarios** (all 7 `.inp` example benchmarks plus 13 targeted EPANET 2.2 conformance scenarios covering `C-M`, `PSV`/`PBV`/`FCV`/`TCV`, `POWER` pump `SPEED^3`+`SG`, in-step junction pressure switches, `TRACE`, all 4 `[SOURCES]` modes, `ORDER WALL 0`, Darcy-Weisbach `ROUGHNESS CORRELATION`, Reservoir `MASS` source, and tank `MinVol`).
 - [`verification/verify_oracle.py`](verification/verify_oracle.py) invokes external Python 3 + **NumPy** (`BSD-3-Clause`) to verify:

@@ -37,7 +37,7 @@ MoonBit EPANET 是以完整兼容 EPANET 2.2 压力管网水力与单组分水�
 
 - **运行时依赖**：无第三方依赖（仅依赖标准库 `moonbitlang/core`）。
 - **规范参考与基准数据来源（零拷贝第三方源码或第三方 `.inp` 文件）**：EPANET 2.2 规范参考 `OpenWaterAnalytics/EPANET`（https://github.com/OpenWaterAnalytics/EPANET ，`MIT`）、`USEPA/EPANET2.2`（https://github.com/USEPA/EPANET2.2 ，`SRC_engines/LICENSE` 为 `MIT`）及美国 EPA 官方手册 `EPA/600/R-20/133`（17 U.S.C. § 105 美国联邦政府公有领域）。仓库 11 个基准分为三类：① 8 个原创合成算例（`three_reservoir`/`prv_darcy`/`pda_gpv`/`rules_tariff`/`tank_mixing`/`grid_10x10`/`grid_32x32`/`multi_zone`，Apache-2.0）；② `net1` 仅重编码美国 EPA 联邦公有领域教学网络参数（Rossman 2000/2020，17 U.S.C. § 105，并在 `NOTICE` 完整保留上游 MIT 版权与许可正文以兼顾跨法域完备性）；③ `two_loop`/`hanoi` 仅为按学术文献（Alperovits & Shamir 1977、Savic & Walters 1997、Fujiwara & Khang 1990）公开物理尺寸原创编写的 `.inp` 算例（详见 `SOURCES.md` 与 `NOTICE`）。
-- **外部离线对照引擎（未链接、未拷贝、未随包分发）**：第三方 `Python 3 + NumPy`（`BSD-3-Clause`）及 `WNTR 1.5.0`（`Revised BSD-3-Clause`，调用官方编译版 EPANET 2.2 C 引擎）仅在离线开发与 CI 环境临时安装运行，从不链接或捆绑进 Mooncakes 包（`verification/` 下仅含本项目的原创 Apache-2.0 离线校验脚本）。
+- **外部离线对照引擎（未链接、未拷贝、未随包分发）**：第三方 `Python 3 + NumPy`（`BSD-3-Clause`）及 `WNTR 1.5.0`（`Revised BSD-3-Clause`，调用官方编译版 EPANET 2.2 C 引擎）仅在离线开发与 CI 环境临时安装运行，且 `.moonignore` 已将 `verification/` 离线校验脚本目录完全排除在 Mooncakes 发布归档之外（由 `tools/verify-package.py` 在 CI 中持续拦截校验）。
 - **本项目许可证**：`Apache-2.0`（根目录 `LICENSE` 为 OSI 官方 `https://www.apache.org/licenses/LICENSE-2.0.txt` 逐字节原文，`.gitattributes` 锁定 LF 且 CI 持续校验 SHA-256；`>= 0.4.1` 全部已发布版本均附完整 `LICENSE` 与 `NOTICE` 归属及数据来源说明）。
 
 ## 8. GitHub 仓库与提交记录
