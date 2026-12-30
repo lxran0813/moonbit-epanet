@@ -43,5 +43,5 @@ MoonBit EPANET 是以完整兼容 EPANET 2.2 压力管网水力与单组分水�
 ## 8. GitHub 仓库与提交记录
 
 - **仓库链接**：https://github.com/lxran0813/moonbit-epanet
-- **Mooncakes 包**：https://mooncakes.io/docs/lxran0813/epanet （已发布 `lxran0813/epanet@0.8.3`，支持 `moon add lxran0813/epanet@0.8.3`）
-- **提交记录**：`main` 分支现有 **50 个有效提交**（无空提交或无意义拆分），含完整 GitHub Actions 全门禁 CI 记录（`v0.8.3` 主干 Run `52670347021` 在 `moonc v1.0.0-rc3` 下 16/16 全部通过，含 143 项三后端测试、9 项包归档变异与 `.moonignore` 门禁、26 项 CLI 契约、外部包三后端实跑、`LICENSE` SHA-256 校验、Python+NumPy 及 20 项官方 EPANET 2.2 C 引擎交叉验证）。
+- **Mooncakes 包**：https://mooncakes.io/docs/lxran0813/epanet （已发布 `lxran0813/epanet@0.8.4`，支持 `moon add lxran0813/epanet@0.8.4`）
+- **提交记录**：`main` 分支现有 **52 个有效提交**（无空提交或无意义拆分），含完整 GitHub Actions 全门禁 CI 记录（`v0.8.4` 主干 Run `52773797181` 在 `moonc >= 1.0.0-rc3` 下 17/17 全部通过，含 143 项三后端 debug + `--release` 双模式测试、9 项包归档变异与 `.moonignore` 门禁、26 项 CLI 契约、外部包三后端实跑、`LICENSE` SHA-256 校验、Python+NumPy 及 20 项官方 EPANET 2.2 C 引擎交叉验证）。
