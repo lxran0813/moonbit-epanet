@@ -1,6 +1,16 @@
 # MoonBit EPANET Executable Public API Guide (`README.mbt.md`)
 
-All code examples below are executable MoonBit documentation tests (`mbt check`) compiled and run automatically by `moon test` across JavaScript (`js`), WebAssembly GC (`wasm-gc`), and Native (`native`).
+- **Mooncakes Package**: [`lxran0813/epanet`](https://mooncakes.io/docs/lxran0813/epanet) — install with `moon add lxran0813/epanet`
+- **Repository**: [lxran0813/moonbit-epanet](https://github.com/lxran0813/moonbit-epanet) (`moonc >= 1.0.0-rc3`, Apache-2.0, zero third-party runtime dependencies)
+
+| Area | Core Public API |
+| --- | --- |
+| Parse / Validate / Serialize | `Network::from_inp`, `Network::validate`, `Network::to_inp`, `load_benchmark` |
+| Steady & PDA Hydraulics | `Network::solve_steady_state`, `Network::solve_with_overrides`, `compare_snapshots` |
+| Event-Driven EPS & Quality | `Network::solve_eps`, `Network::solve_water_quality`, `compute_eps_statistics` |
+| Resilience & Exporters | `Network::run_fire_flow_analysis`, `Network::run_n1_contingency`, `render_hydraulic_svg`, `render_eps_report_html`, `format_eps_report_text` |
+
+All code examples below are executable MoonBit documentation tests (`mbt check`) compiled and run automatically by `moon test` (debug and `--release`) across JavaScript (`js`), WebAssembly GC (`wasm-gc`), and Native (`native`).
 
 ## 1. Steady-State Hydraulic Solve, Round-Trip, and Regression Diff
 

@@ -98,12 +98,7 @@ pub fn solve_eps_json(inp_text : String) -> String {
                   "eps": ToJson::to_json(eps),
                   "quality": ToJson::to_json(q),
                 }
-              Err(_) =>
-                {
-                  "ok": ToJson::to_json(true),
-                  "schema": ToJson::to_json(SCHEMA_V1),
-                  "eps": ToJson::to_json(eps),
-                }
+              Err(e) => error_envelope(e)
             }
           } else {
             {
@@ -234,7 +229,7 @@ pub fn render_report_html_from_inp(inp_text : String) -> String {
             if net.options.quality_mode != @epanet.None {
               match net.solve_water_quality(eps) {
                 Ok(q) => @epanet.render_eps_report_html(net, eps, quality=q)
-                Err(_) => @epanet.render_eps_report_html(net, eps)
+                Err(e) => error_envelope(e).stringify()
               }
             } else {
               @epanet.render_eps_report_html(net, eps)
@@ -265,7 +260,7 @@ pub fn format_report_text_from_inp(inp_text : String) -> String {
             if net.options.quality_mode != @epanet.None {
               match net.solve_water_quality(eps) {
                 Ok(q) => @epanet.format_eps_report_text(net, eps, quality=q)
-                Err(_) => @epanet.format_eps_report_text(net, eps)
+                Err(e) => error_envelope(e).stringify()
               }
             } else {
               @epanet.format_eps_report_text(net, eps)

@@ -282,7 +282,12 @@ pub fn format_eps_report_text(
         }
         sb.write_string("\n")
       }
-      Err(_) => ()
+      Err(e) =>
+        sb.write_string(
+          "  Time-Series Statistics unavailable: " +
+          ToJson::to_json(e).stringify() +
+          "\n\n",
+        )
     }
   }
 

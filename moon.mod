@@ -1,6 +1,6 @@
 name = "lxran0813/epanet"
 
-version = "0.8.3"
+version = "0.8.4"
 
 readme = "README.md"
 

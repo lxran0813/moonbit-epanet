@@ -26,12 +26,12 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install MoonBit toolchain (>= 1.0.0-rc1)
+      - name: Install MoonBit toolchain (>= 1.0.0-rc3)
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
-      - name: Enforce minimum compiler version (>= 1.0.0-rc1)
+      - name: Enforce minimum compiler version (>= 1.0.0-rc3)
         run: |
           moon version --all
           python3 tools/check-moonc-version.py
@@ -45,11 +45,17 @@ jobs:
       - name: Typecheck all targets with --deny-warn
         run: moon check --target all --deny-warn
 
-      - name: Run 143 tests (incl. README.mbt.md doc-tests) on JS, Wasm-GC, and Native
+      - name: Run 143 tests (debug, incl. README.mbt.md doc-tests) on JS, Wasm-GC, and Native
         run: |
           moon test --target js --deny-warn
           moon test --target wasm-gc --deny-warn
           moon test --target native --deny-warn
+
+      - name: Run 143 tests (--release, incl. README.mbt.md doc-tests) on JS, Wasm-GC, and Native
+        run: |
+          moon test --target js --release --deny-warn
+          moon test --target wasm-gc --release --deny-warn
+          moon test --target native --release --deny-warn
 
       - name: Build release targets (JS, Wasm-GC, Native)
         run: |

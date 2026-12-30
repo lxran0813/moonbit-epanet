@@ -765,33 +765,28 @@ pub fn Network::solve_water_quality(
       let dt_day = dt_s / 86400.0
 
       // 0. Update time-varying reservoir [SOURCES] at start of substep
-      match mode {
-        Chemical(_) =>
-          for i in 0..<n_nodes {
-            if node_kind[i] == ReservoirNode {
-              match source_by_node.get(i) {
-                Some(src) => {
-                  let mult = source_pat_mult(src.pattern_id, t)
-                  let sval = src.strength * mult
-                  match src.source_type {
-                    Concen => node_q[i] = sval
-                    FlowPaced => node_q[i] = res_base_q[i] + sval
-                    Setpoint => node_q[i] = res_base_q[i].max(sval)
-                    Mass => {
-                      let q_out_cfs = (-node_dem_cfs[i]).max(0.0)
-                      if q_out_cfs > 1.0e-9 {
-                        node_q[i] = (sval / (q_out_cfs * LITERS_PER_FT3 * 60.0)).max(
-                          0.0,
-                        )
-                      }
-                    }
+      if mode is Chemical(_) {
+        for i in 0..<n_nodes {
+          if node_kind[i] == ReservoirNode {
+            if source_by_node.get(i) is Some(src) {
+              let mult = source_pat_mult(src.pattern_id, t)
+              let sval = src.strength * mult
+              match src.source_type {
+                Concen => node_q[i] = sval
+                FlowPaced => node_q[i] = res_base_q[i] + sval
+                Setpoint => node_q[i] = res_base_q[i].max(sval)
+                Mass => {
+                  let q_out_cfs = (-node_dem_cfs[i]).max(0.0)
+                  if q_out_cfs > 1.0e-9 {
+                    node_q[i] = (sval / (q_out_cfs * LITERS_PER_FT3 * 60.0)).max(
+                      0.0,
+                    )
                   }
                 }
-                None => ()
               }
             }
           }
-        _ => ()
+        }
       }
 
       // 1. Reaction / aging inside all pipe parcels and all storage tanks (all 4 mixing models)
@@ -931,13 +926,9 @@ pub fn Network::solve_water_quality(
 
       for u in topo_order {
         let mut is_trace_src = false
-        match mode {
-          Trace(src) =>
-            if node_ids[u] == src {
-              node_q[u] = 100.0
-              is_trace_src = true
-            }
-          _ => ()
+        if mode is Trace(src) && node_ids[u] == src {
+          node_q[u] = 100.0
+          is_trace_src = true
         }
         if !is_trace_src && node_kind[u] == JunctionNode {
           let ext_in_vol = if node_dem_cfs[u] < -1.0e-12 {
@@ -979,32 +970,29 @@ pub fn Network::solve_water_quality(
               Trace(_) | None => ()
             }
           }
-          match (mode, source_by_node.get(u)) {
-            (Chemical(_), Some(src)) => {
-              let sval = src.strength * source_pat_mult(src.pattern_id, t)
-              match src.source_type {
-                Concen =>
-                  if tot_in_v <= 1.0e-12 && ext_in_vol <= 1.0e-12 {
-                    node_q[u] = sval
-                  }
-                FlowPaced => node_q[u] = (node_q[u] + sval).max(0.0)
-                Setpoint => node_q[u] = node_q[u].max(sval)
-                Mass => {
-                  let dem_out = if node_dem_cfs[u] > 0.0 {
-                    node_dem_cfs[u] * dt_s
-                  } else {
-                    0.0
-                  }
-                  let flow_vol = (planned_out_vol[u] + dem_out).max(tot_in_v)
-                  if flow_vol > 1.0e-12 {
-                    let mass_added = sval * (dt_s / 60.0)
-                    node_q[u] = (node_q[u] +
-                    mass_added / (flow_vol * LITERS_PER_FT3)).max(0.0)
-                  }
+          if (mode, source_by_node.get(u)) is (Chemical(_), Some(src)) {
+            let sval = src.strength * source_pat_mult(src.pattern_id, t)
+            match src.source_type {
+              Concen =>
+                if tot_in_v <= 1.0e-12 && ext_in_vol <= 1.0e-12 {
+                  node_q[u] = sval
+                }
+              FlowPaced => node_q[u] = (node_q[u] + sval).max(0.0)
+              Setpoint => node_q[u] = node_q[u].max(sval)
+              Mass => {
+                let dem_out = if node_dem_cfs[u] > 0.0 {
+                  node_dem_cfs[u] * dt_s
+                } else {
+                  0.0
+                }
+                let flow_vol = (planned_out_vol[u] + dem_out).max(tot_in_v)
+                if flow_vol > 1.0e-12 {
+                  let mass_added = sval * (dt_s / 60.0)
+                  node_q[u] = (node_q[u] +
+                  mass_added / (flow_vol * LITERS_PER_FT3)).max(0.0)
                 }
               }
             }
-            _ => ()
           }
         }
 
@@ -1101,13 +1089,9 @@ pub fn Network::solve_water_quality(
         if node_kind[i] != TankNode {
           continue
         }
-        match mode {
-          Trace(src) =>
-            if node_ids[i] == src {
-              node_q[i] = 100.0
-              continue
-            }
-          _ => ()
+        if mode is Trace(src) && node_ids[i] == src {
+          node_q[i] = 100.0
+          continue
         }
         let v_min = tank_min_vol_ft3[i]
         let v_max = tank_max_vol_ft3[i]
@@ -1216,34 +1200,32 @@ pub fn Network::solve_water_quality(
           }
         }
         // Apply optional [SOURCES] booster on TankNode in Chemical mode
-        match (mode, source_by_node.get(i)) {
-          (Chemical(_), Some(src)) => {
-            let sval = src.strength * source_pat_mult(src.pattern_id, t)
-            let boosted = match src.source_type {
-              Concen => sval
-              FlowPaced => (node_q[i] + sval).max(0.0)
-              Setpoint => node_q[i].max(sval)
-              Mass => {
-                let v_ref = match tank_state[i] {
-                  StateMixed(v) => v
-                  StateTwoComp(_, v1, _, _, _) => v1.max(1.0e-3)
-                  _ => out_vol[i].max(in_vol[i]).max(1.0e-3)
-                }
-                (node_q[i] + sval * (dt_s / 60.0) / (v_ref * LITERS_PER_FT3)).max(
-                  0.0,
-                )
+        if (mode, source_by_node.get(i)) is (Chemical(_), Some(src)) {
+          let sval = src.strength * source_pat_mult(src.pattern_id, t)
+          let boosted = match src.source_type {
+            Concen => sval
+            FlowPaced => (node_q[i] + sval).max(0.0)
+            Setpoint => node_q[i].max(sval)
+            Mass => {
+              let v_ref = match tank_state[i] {
+                StateMixed(v) => v
+                StateTwoComp(_, v1, _, _, _) => v1.max(1.0e-3)
+                StateFifo(_) | StateLifo(_) =>
+                  out_vol[i].max(in_vol[i]).max(1.0e-3)
               }
-            }
-            node_q[i] = boosted
-            match tank_state[i] {
-              StateTwoComp(v1_max, v1, _, v2, c2) =>
-                tank_state[i] = StateTwoComp(v1_max, v1, boosted, v2, c2)
-              StateFifo(segs) => segs[0].quality = boosted
-              StateLifo(segs) => segs[segs.length() - 1].quality = boosted
-              StateMixed(_) => ()
+              (node_q[i] + sval * (dt_s / 60.0) / (v_ref * LITERS_PER_FT3)).max(
+                0.0,
+              )
             }
           }
-          _ => ()
+          node_q[i] = boosted
+          match tank_state[i] {
+            StateTwoComp(v1_max, v1, _, v2, c2) =>
+              tank_state[i] = StateTwoComp(v1_max, v1, boosted, v2, c2)
+            StateFifo(segs) => segs[0].quality = boosted
+            StateLifo(segs) => segs[segs.length() - 1].quality = boosted
+            StateMixed(_) => ()
+          }
         }
       }
 

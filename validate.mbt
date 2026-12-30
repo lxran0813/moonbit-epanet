@@ -172,17 +172,15 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
         ),
       )
     }
-    match t.mixing_model {
-      TwoComp(frac) =>
-        if frac <= 0.0 || frac > 1.0 || !frac.is_finite() {
-          return Err(
-            ValidationError(
-              "INVALID_TANK_MIXING",
-              "2COMP mixing fraction must be in (0, 1]: " + t.id,
-            ),
-          )
-        }
-      _ => ()
+    if t.mixing_model is TwoComp(frac) {
+      if frac <= 0.0 || frac > 1.0 || !frac.is_finite() {
+        return Err(
+          ValidationError(
+            "INVALID_TANK_MIXING",
+            "2COMP mixing fraction must be in (0, 1]: " + t.id,
+          ),
+        )
+      }
     }
     node_ids[t.id] = TankNode
   }
@@ -665,17 +663,15 @@ pub fn Network::validate(self : Network) -> Result[Unit, EpanetError] {
   }
 
   // Validate trace source if Trace mode
-  match self.options.quality_mode {
-    Trace(src) =>
-      if !node_ids.contains(src) {
-        return Err(
-          ValidationError(
-            "UNKNOWN_TRACE_NODE",
-            "QUALITY TRACE references unknown node: " + src,
-          ),
-        )
-      }
-    _ => ()
+  if self.options.quality_mode is Trace(src) {
+    if !node_ids.contains(src) {
+      return Err(
+        ValidationError(
+          "UNKNOWN_TRACE_NODE",
+          "QUALITY TRACE references unknown node: " + src,
+        ),
+      )
+    }
   }
 
   // Connectivity check: every junction must be reachable from a reservoir or tank via non-closed links

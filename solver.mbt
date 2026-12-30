@@ -891,7 +891,7 @@ pub fn Network::solve_with_overrides(
                 continue
               }
               Some(FCV) => continue
-              _ => ()
+              Some(PBV) | Some(TCV) | Some(GPV) | None => ()
             }
           }
           if lm.u == cur && !seen[lm.v] {
@@ -1127,7 +1127,7 @@ pub fn Network::solve_with_overrides(
                   }
                 }
               }
-              _ => ()
+              Some(PBV) | Some(TCV) | Some(GPV) | None => ()
             }
         }
       }

@@ -479,13 +479,11 @@ pub fn Network::run_fire_flow_analysis(
         }
         if !found_upper {
           hi = cap_flow
-          match eval_with_extra(nid, cap_flow) {
-            Ok((_, mp, ln)) =>
-              if mp >= min_residual_pressure {
-                lo = cap_flow
-                lim_avail = ln
-              }
-            Err(_) => ()
+          if eval_with_extra(nid, cap_flow) is Ok((_, mp, ln)) {
+            if mp >= min_residual_pressure {
+              lo = cap_flow
+              lim_avail = ln
+            }
           }
         }
       }

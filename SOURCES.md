@@ -1,10 +1,10 @@
 # References, Benchmarks & Provenance (`SOURCES.md`)
 
-All source code, CLI tooling, test suites, HTML/SVG/text renderers, and verification scripts in `lxran0813/epanet` (`moonbit-epanet`) are original, clean-room MoonBit (`moonc >= 1.0.0-rc1`) works licensed under the **Apache License, Version 2.0** (`LICENSE`), accompanied by [`NOTICE`](NOTICE), with **zero third-party runtime dependencies** (depends solely on `moonbitlang/core`). No source code from US EPA / OpenWaterAnalytics EPANET C sources or any GPL/proprietary hydraulic engine is copied or linked.
+All source code, CLI tooling, test suites, HTML/SVG/text renderers, and verification scripts in `lxran0813/epanet` (`moonbit-epanet`) are original, clean-room MoonBit (`moonc >= 1.0.0-rc3`) works licensed under the **Apache License, Version 2.0** (`LICENSE`), accompanied by [`NOTICE`](NOTICE), with **zero third-party runtime dependencies** (depends solely on `moonbitlang/core`). No source code from US EPA / OpenWaterAnalytics EPANET C sources or any GPL/proprietary hydraulic engine is copied or linked.
 
 ## License Integrity
 
-- Root [`LICENSE`](LICENSE) is the **verbatim, unmodified official OSI Apache License 2.0 text** (`https://www.apache.org/licenses/LICENSE-2.0.txt`, 11,358 bytes, 202 lines, SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), pinned to LF via `.gitattributes` and continuously checked on every CI run by `tools/verify-package.py` and `verification/verify_oracle.py`. All current `mooncakes.io` releases (`>= 0.4.1`, latest `0.8.3`) distribute this exact verbatim OSI `LICENSE` together with [`NOTICE`](NOTICE).
+- Root [`LICENSE`](LICENSE) is the **verbatim, unmodified official OSI Apache License 2.0 text** (`https://www.apache.org/licenses/LICENSE-2.0.txt`, 11,358 bytes, 202 lines, SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), pinned to LF via `.gitattributes` and continuously checked on every CI run by `tools/verify-package.py` and `verification/verify_oracle.py`. All current `mooncakes.io` releases (`>= 0.4.1`, latest `0.8.4`) distribute this exact verbatim OSI `LICENSE` together with [`NOTICE`](NOTICE).
 - Project copyright, benchmark provenance notices, and the verbatim upstream MIT permission notice (included defensively for cross-jurisdiction attribution of U.S. EPA `Net1` tutorial parameters alongside 17 U.S.C. § 105) are maintained in [`NOTICE`](NOTICE) per Apache-2.0 Section 4(d).
 
 ## Algorithms & Specifications Referenced

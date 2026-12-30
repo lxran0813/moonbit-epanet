@@ -56,50 +56,46 @@ fn find_next_event_time(
         }
       }
       NodeAbove(nid, thresh) =>
-        match (tank_by_id.get(nid), tank_q_cfs.get(nid)) {
-          (Some(tk), Some(q_cfs)) =>
-            if q_cfs > 1.0e-9 {
-              let cur_lvl_ft = tank_levels_ft[tk.id]
-              let th_ft = length_to_ft(thresh, units)
-              if cur_lvl_ft < th_ft - 1.0e-5 &&
-                th_ft <= length_to_ft(tk.max_level, units) {
-                let v_cur = tank_level_to_vol_ft3(
-                  tk,
-                  cur_lvl_ft,
-                  net.curves,
-                  units,
-                )
-                let v_th = tank_level_to_vol_ft3(tk, th_ft, net.curves, units)
-                let dt_cross = @math.ceil((v_th - v_cur) / q_cfs).to_int() + 1
-                if dt_cross >= 1 && cur_t + dt_cross < best_t {
-                  best_t = cur_t + dt_cross
-                }
+        if (tank_by_id.get(nid), tank_q_cfs.get(nid)) is (Some(tk), Some(q_cfs)) {
+          if q_cfs > 1.0e-9 {
+            let cur_lvl_ft = tank_levels_ft[tk.id]
+            let th_ft = length_to_ft(thresh, units)
+            if cur_lvl_ft < th_ft - 1.0e-5 &&
+              th_ft <= length_to_ft(tk.max_level, units) {
+              let v_cur = tank_level_to_vol_ft3(
+                tk,
+                cur_lvl_ft,
+                net.curves,
+                units,
+              )
+              let v_th = tank_level_to_vol_ft3(tk, th_ft, net.curves, units)
+              let dt_cross = @math.ceil((v_th - v_cur) / q_cfs).to_int() + 1
+              if dt_cross >= 1 && cur_t + dt_cross < best_t {
+                best_t = cur_t + dt_cross
               }
             }
-          _ => ()
+          }
         }
       NodeBelow(nid, thresh) =>
-        match (tank_by_id.get(nid), tank_q_cfs.get(nid)) {
-          (Some(tk), Some(q_cfs)) =>
-            if q_cfs < -1.0e-9 {
-              let cur_lvl_ft = tank_levels_ft[tk.id]
-              let th_ft = length_to_ft(thresh, units)
-              if cur_lvl_ft > th_ft + 1.0e-5 &&
-                th_ft >= length_to_ft(tk.min_level, units) {
-                let v_cur = tank_level_to_vol_ft3(
-                  tk,
-                  cur_lvl_ft,
-                  net.curves,
-                  units,
-                )
-                let v_th = tank_level_to_vol_ft3(tk, th_ft, net.curves, units)
-                let dt_cross = @math.ceil((v_cur - v_th) / -q_cfs).to_int() + 1
-                if dt_cross >= 1 && cur_t + dt_cross < best_t {
-                  best_t = cur_t + dt_cross
-                }
+        if (tank_by_id.get(nid), tank_q_cfs.get(nid)) is (Some(tk), Some(q_cfs)) {
+          if q_cfs < -1.0e-9 {
+            let cur_lvl_ft = tank_levels_ft[tk.id]
+            let th_ft = length_to_ft(thresh, units)
+            if cur_lvl_ft > th_ft + 1.0e-5 &&
+              th_ft >= length_to_ft(tk.min_level, units) {
+              let v_cur = tank_level_to_vol_ft3(
+                tk,
+                cur_lvl_ft,
+                net.curves,
+                units,
+              )
+              let v_th = tank_level_to_vol_ft3(tk, th_ft, net.curves, units)
+              let dt_cross = @math.ceil((v_cur - v_th) / -q_cfs).to_int() + 1
+              if dt_cross >= 1 && cur_t + dt_cross < best_t {
+                best_t = cur_t + dt_cross
               }
             }
-          _ => ()
+          }
         }
     }
   }
@@ -468,7 +464,8 @@ pub fn Network::solve_eps(self : Network) -> Result[EpsResult, EpanetError] {
     if tank_clamped_re_solve {
       match self.solve_with_overrides(ov_t) {
         Ok(s2) => snap = s2
-        Err(_) => ()
+        Err(DisconnectedNetwork(_)) => ()
+        Err(e) => return Err(e)
       }
     }
 
