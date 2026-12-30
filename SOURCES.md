@@ -4,8 +4,8 @@ All source code, CLI tooling, test suites, HTML/SVG/text renderers, and verifica
 
 ## License Integrity
 
-- Root [`LICENSE`](LICENSE) is the **verbatim, unmodified official OSI Apache License 2.0 text** (`https://www.apache.org/licenses/LICENSE-2.0.txt`, 11,358 bytes, 202 lines, SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), continuously checked on every CI run by `verification/verify_oracle.py`.
-- Project copyright and benchmark provenance notices are maintained separately in [`NOTICE`](NOTICE) per Apache-2.0 Section 4(d).
+- Root [`LICENSE`](LICENSE) is the **verbatim, unmodified official OSI Apache License 2.0 text** (`https://www.apache.org/licenses/LICENSE-2.0.txt`, 11,358 bytes, 202 lines, SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`), pinned to LF via `.gitattributes` and continuously checked on every CI run by `tools/verify-package.py` and `verification/verify_oracle.py`. All current `mooncakes.io` releases (`>= 0.4.1`, latest `0.8.2`) distribute this exact verbatim OSI `LICENSE` together with [`NOTICE`](NOTICE).
+- Project copyright, benchmark provenance notices, and the verbatim upstream MIT permission notice (included defensively for cross-jurisdiction attribution of U.S. EPA `Net1` tutorial parameters alongside 17 U.S.C. § 105) are maintained in [`NOTICE`](NOTICE) per Apache-2.0 Section 4(d).
 
 ## Algorithms & Specifications Referenced
 
@@ -52,8 +52,10 @@ Every `.inp` file under `examples/` and every benchmark string in `benchmarks.mb
 
 ## Offline Independent Reference Verification
 
-- [`verification/verify_epanet22.py`](verification/verify_epanet22.py) uses **WNTR `1.5.0`** (`Revised BSD-3-Clause`, Sandia National Laboratories / U.S. EPA, external offline verification dependency not bundled or shipped with the MoonBit package) to invoke the **official compiled US EPA / OpenWaterAnalytics EPANET 2.2 C engine** (`ENepanet(version=2.2)`) head-to-head against `moonbit-epanet` across **20 scenarios** (all 7 `.inp` example benchmarks plus 13 targeted EPANET 2.2 conformance scenarios covering `C-M`, `PSV`/`PBV`/`FCV`/`TCV`, `POWER` pump `SPEED^3`+`SG`, in-step junction pressure switches, `TRACE`, all 4 `[SOURCES]` modes, `ORDER WALL 0`, Darcy-Weisbach `ROUGHNESS CORRELATION`, Reservoir `MASS` source, and tank `MinVol`).
-- [`verification/verify_oracle.py`](verification/verify_oracle.py) uses Python 3 + NumPy (`BSD-3-Clause`, external offline test dependency not bundled or shipped with the MoonBit package) to verify:
+The `verification/` directory contains only this project's own original Apache-2.0 Python verification scripts. External third-party verification packages (`NumPy`, `WNTR`, and the compiled EPANET 2.2 C shared library) are installed strictly out-of-band in local dev / CI environments and are **never linked, copied, or bundled** into the MoonBit runtime or published Mooncakes package:
+
+- [`verification/verify_epanet22.py`](verification/verify_epanet22.py) invokes external **WNTR `1.5.0`** (`Revised BSD-3-Clause`, Sandia National Laboratories / U.S. EPA) to run the **official compiled US EPA / OpenWaterAnalytics EPANET 2.2 C engine** (`ENepanet(version=2.2)`) head-to-head against `moonbit-epanet` across **20 scenarios** (all 7 `.inp` example benchmarks plus 13 targeted EPANET 2.2 conformance scenarios covering `C-M`, `PSV`/`PBV`/`FCV`/`TCV`, `POWER` pump `SPEED^3`+`SG`, in-step junction pressure switches, `TRACE`, all 4 `[SOURCES]` modes, `ORDER WALL 0`, Darcy-Weisbach `ROUGHNESS CORRELATION`, Reservoir `MASS` source, and tank `MinVol`).
+- [`verification/verify_oracle.py`](verification/verify_oracle.py) invokes external Python 3 + **NumPy** (`BSD-3-Clause`) to verify:
   1. Byte-for-byte integrity of `LICENSE` against the official OSI Apache-2.0 SHA-256 (`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`) and presence of `NOTICE`.
   2. Completely independent direct Newton-Raphson nonlinear solves (`numpy.linalg.solve` with backtracking line search) against MoonBit outputs across JS, Wasm-GC, and Native backends on 7 steady benchmarks (including `pda_gpv` and 101-node `grid_10x10`).
   3. 3-backend quality parity on `tank_mixing`, 3-backend large-scale parity on 1,025-node `grid_32x32`, and end-to-end Node.js CLI checks.
